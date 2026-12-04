@@ -4,6 +4,7 @@ Tout ce qui touche à la base de données, sans rien savoir des salons (server.p
 """
 import hashlib
 import hmac
+import math
 import os
 import re
 import secrets
@@ -23,10 +24,15 @@ SITE_URL = os.environ.get("SITE_URL", "").strip()
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
 NAME_RE = re.compile(r"^[\w\-. ]{3,16}$", re.UNICODE)
 
-MMR_START = 1000
-# Rangs (MMR minimum, nom). « Non classé » tant que moins de PLACEMENT parties classées.
-RANKS = [(0, "Bronze"), (900, "Argent"), (1100, "Or"), (1300, "Platine"), (1500, "Diamant"), (1700, "Maître")]
-PLACEMENT = 3
+MMR_START = 900   # Silver II
+# Rangs façon LoL / Valorant : (MMR minimum, nom, clé CSS, divisions IV → I tous les 50 MMR ?)
+# Iron → Diamond : 4 divisions de 50 MMR. Master, Grandmaster, Challenger : pas de division.
+TIERS = [(0, "Iron", "iron", True), (600, "Bronze", "bronze", True), (800, "Silver", "silver", True),
+         (1000, "Gold", "gold", True), (1200, "Platinum", "platinum", True), (1400, "Emerald", "emerald", True),
+         (1600, "Diamond", "diamond", True), (1800, "Master", "master", False), (2000, "Grandmaster", "grandmaster", False),
+         (2200, "Challenger", "challenger", False)]
+DIVS = ["IV", "III", "II", "I"]
+PLACEMENT = 5     # parties de placement avant d'afficher un rang
 
 
 class AuthError(Exception):
@@ -66,15 +72,38 @@ def _throttle(key, limit=8, window=300):
     _attempts[key] = lst
 
 
+def _division_floors():
+    """Liste (MMR minimum, nom affiché, clé) de chaque marche, du bas vers le haut."""
+    steps = []
+    for k, (floor, name, key, divs) in enumerate(TIERS):
+        if divs:
+            top = TIERS[k + 1][0]
+            base = max(floor, top - 200)  # Iron IV couvre tout ce qui est sous 450
+            for d in range(4):
+                steps.append((floor if d == 0 else base + 50 * d, f"{name} {DIVS[d]}", key))
+        else:
+            steps.append((floor, name, key))
+    return steps
+
+
+STEPS = _division_floors()
+
+
 def rank_of(mmr, games):
     if games < PLACEMENT:
-        return {"name": "Non classé", "tier": "none", "left": PLACEMENT - games}
-    name = RANKS[0][1]
-    for floor, n in RANKS:
-        if mmr >= floor:
-            name = n
-    nxt = next((f for f, _ in RANKS if f > mmr), None)
-    return {"name": name, "tier": name.lower().replace("î", "i"), "next": nxt}
+        return {"name": "Placement", "tier": "none", "left": PLACEMENT - games}
+    cur = STEPS[0]
+    for st in STEPS:
+        if mmr >= st[0]:
+            cur = st
+    i = STEPS.index(cur)
+    nxt = STEPS[i + 1] if i + 1 < len(STEPS) else None
+    return {"name": cur[1], "tier": cur[2], "floor": cur[0],
+            "next": nxt[0] if nxt else None, "nextName": nxt[1] if nxt else None}
+
+
+def rank_table():
+    return [{"name": n, "tier": k, "min": f, "divisions": d} for f, n, k, d in TIERS]
 
 
 def public_user(row):
@@ -261,24 +290,63 @@ def visit(vid):
 
 
 # ---------------------------------------------------------------- MMR (Elo à plusieurs joueurs)
-def mmr_changes(ordered_users):
-    """ordered_users : [(user_id, mmr, ranked_games)] du 1er au dernier. Renvoie {user_id: delta}.
+def k_factor(games, n):
+    """Calibration : gros écarts pendant les premières parties, puis plus stable. Les grosses parties pèsent plus."""
+    base = 64 if games < PLACEMENT else 44 if games < 20 else 32
+    return base * (1 + 0.05 * (n - 2))
 
-    Chaque joueur affronte virtuellement tous les autres : +1 contre ceux qu'il devance, 0 sinon.
-    Facteur K plus fort pendant les premières parties pour se placer vite.
+
+def perf_from_rank(found, best_rank):
+    """Performance 0 → 1 : 1 pour le mot trouvé, sinon selon le meilleur rang atteint (#1 ≈ 0,95, #100 ≈ 0,32, hors top 1000 = 0)."""
+    if found:
+        return 1.0
+    if not best_rank:
+        return 0.0
+    return 0.95 * max(0.0, 1 - math.log(best_rank) / math.log(1000))
+
+
+def mmr_changes(players):
+    """players : liste ordonnée (1er → dernier) de dicts {uid, mmr, games, perf, forfeit, streak}.
+
+    Gain = K × (résultat − attendu) + bonus de performance + bonus de série − pénalité d'abandon
+      résultat  : part des adversaires devancés (1er = 1, dernier = 0)
+      attendu   : probabilité de les devancer d'après les MMR (formule Elo, 400 points = 10 contre 1)
+      perf      : 0,3 × K × (ta performance − performance moyenne de la partie)
+      série     : +2 par victoire classée d'affilée avant celle-ci (max +8), seulement en cas de victoire
+      abandon   : −10
+    Renvoie {uid: {"delta": int, "parts": {...}}}.
     """
-    n = len(ordered_users)
-    deltas = {}
-    for i, (uid, r, games) in enumerate(ordered_users):
-        k = 48 if games < 10 else 32
-        total = 0.0
-        for j, (_, rj, _) in enumerate(ordered_users):
-            if i == j:
-                continue
-            expected = 1 / (1 + 10 ** ((rj - r) / 400))
-            total += (1.0 if i < j else 0.0) - expected
-        deltas[uid] = round(k * total / max(1, n - 1))
-    return deltas
+    n = len(players)
+    if n < 2:
+        return {}
+    avg_perf = sum(p["perf"] for p in players) / n
+    out = {}
+    for i, p in enumerate(players):
+        k = k_factor(p["games"], n)
+        expected = sum(1 / (1 + 10 ** ((q["mmr"] - p["mmr"]) / 400)) for j, q in enumerate(players) if j != i) / (n - 1)
+        result = (n - 1 - i) / (n - 1)
+        parts = {
+            "result": k * (result - expected),
+            "perf": 0.3 * k * (p["perf"] - avg_perf),
+            "streak": min(8, 2 * p.get("streak", 0)) if i == 0 and not p.get("forfeit") else 0,
+            "forfeit": -10 if p.get("forfeit") else 0,
+        }
+        delta = round(sum(parts.values()))
+        delta = max(delta, -p["mmr"])  # jamais sous 0
+        out[p["uid"]] = {"delta": delta, "parts": {k2: round(v) for k2, v in parts.items()},
+                         "expected": round(expected * 100), "k": round(k)}
+    return out
+
+
+def win_streak(uid):
+    """Victoires classées d'affilée (les plus récentes)."""
+    rows = db.all_("SELECT won FROM plays WHERE user_id = ? AND kind = 'ranked' ORDER BY created DESC LIMIT 10", (uid,))
+    n = 0
+    for (won,) in rows:
+        if not won:
+            break
+        n += 1
+    return n
 
 
 def users_mmr(ids):
@@ -288,9 +356,9 @@ def users_mmr(ids):
     return {r[0]: (r[1], r[2]) for r in rows}
 
 
-def apply_mmr(deltas):
-    for uid, d in deltas.items():
-        db.run("UPDATE users SET mmr = mmr + ?, ranked_games = ranked_games + 1 WHERE id = ?", (d, uid))
+def apply_mmr(changes):
+    for uid, c in changes.items():
+        db.run("UPDATE users SET mmr = mmr + ?, ranked_games = ranked_games + 1 WHERE id = ?", (c["delta"], uid))
 
 
 # ---------------------------------------------------------------- statistiques d'un joueur
@@ -409,6 +477,20 @@ def admin_dashboard(words, live):
         "SELECT u.id, u.name, COUNT(p.id) FROM users u JOIN plays p ON p.user_id = u.id GROUP BY u.id, u.name "
         "ORDER BY COUNT(p.id) DESC LIMIT 10")]
     out["recentUsers"] = admin_users("", 20)
+    # répartition des joueurs classés par rang
+    dist = defaultdict(int)
+    for mmr, games in db.all_("SELECT mmr, ranked_games FROM users WHERE ranked_games > 0 AND banned = 0"):
+        r = rank_of(mmr, games)
+        dist[r["tier"]] += 1
+    out["rankDist"] = [{"tier": "none", "name": "Placement", "n": dist.get("none", 0)}] + [
+        {"tier": k, "name": n, "n": dist.get(k, 0)} for _, n, k, _ in TIERS]
+    # heures de pointe (30 derniers jours, heure UTC : le navigateur la convertit)
+    hours = [0] * 24
+    for (created,) in db.all_("SELECT created FROM games WHERE created >= ?", (t - 30 * day,)):
+        hours[time.gmtime(created).tm_hour] += 1
+    out["hoursUtc"] = hours
+    avg = db.one("SELECT AVG(guesses) FROM plays WHERE won = 1 AND mode NOT IN ('chrono', 'inverse')")[0]
+    out["games"]["avgGuessesWin"] = round(float(avg), 1) if avg is not None else None
     return out
 
 

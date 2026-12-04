@@ -455,7 +455,13 @@ function openMultiEnd() {
         : `meilleure température ${fmt(e.ranking[me]?.best ?? 0, 1)} °C`);
   const host = isHost();
   const mm = e.mmr?.[s.me];
-  const mmrLine = mm ? `<div class="mmr-line ${mm.delta >= 0 ? 'up' : 'down'}"><b>${mm.delta >= 0 ? '+' : ''}${mm.delta} MMR</b><span>${mm.before} → ${mm.mmr} · ${esc(mm.rank)}</span></div>` : '';
+  const sgn = v => (v >= 0 ? '+' : '') + v;
+  const partsTxt = mm?.parts ? [['Résultat', mm.parts.result], ['Performance', mm.parts.perf], ['Série', mm.parts.streak], ['Abandon', mm.parts.forfeit]]
+    .filter(([, v]) => v).map(([l, v]) => `${l} ${sgn(v)}`).join(' · ') : '';
+  const mmrLine = mm ? `<div class="mmr-line ${mm.delta >= 0 ? 'up' : 'down'}"><b>${sgn(mm.delta)} MMR</b>`
+    + `<span>${mm.before} → ${mm.mmr} · <span class="rank-badge tier-${mm.tier || 'none'}">${esc(mm.rank)}</span></span>`
+    + (mm.change ? `<span class="rank-change">${mm.change === 'up' ? 'Promotion' : 'Rétrogradation'} : ${esc(mm.rank)} !</span>` : '')
+    + (partsTxt ? `<span class="mmr-parts">${partsTxt} · chances de victoire estimées ${mm.expected} %</span>` : '') + '</div>' : '';
   const actions = s.ranked
     ? '<button class="btn btn-primary" data-e="requeue">Rejouer en ranked</button><button class="btn" data-e="home">Accueil</button>'
     : (host ? '<button class="btn btn-primary" data-e="again">Nouveau mot</button><button class="btn" data-e="lobby">Retour au salon</button>' : '<p class="muted small">L\'hôte peut relancer une partie.</p>');
@@ -481,6 +487,13 @@ function openMultiEnd() {
       } catch (err) { toast(serverMsg(err)); }
     }));
 }
+
+// Bouton « Retour » dans un salon : quitter (avec confirmation)
+window.backFromRoom = () => {
+  const ranked = M.S?.ranked && M.S.phase === 'playing';
+  if (confirm(ranked ? 'Quitter la partie classée ? Elle compte comme une défaite.' : 'Quitter le salon ?')) leaveRoom();
+};
+OPENERS.mhome = () => openMultiHome();
 
 // Ranked : quitter la partie terminée et repartir en file d'attente (même taille)
 async function requeueRanked() {

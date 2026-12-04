@@ -318,6 +318,13 @@ function useHint(type) {
   if (G.mode === 'daily') saveDaily();
   renderGame();
 }
+const RANK_TIERS = [ // identique à server/accounts.py (TIERS)
+  { n: 'Iron', k: 'iron', min: 0, div: true }, { n: 'Bronze', k: 'bronze', min: 600, div: true },
+  { n: 'Silver', k: 'silver', min: 800, div: true }, { n: 'Gold', k: 'gold', min: 1000, div: true },
+  { n: 'Platinum', k: 'platinum', min: 1200, div: true }, { n: 'Emerald', k: 'emerald', min: 1400, div: true },
+  { n: 'Diamond', k: 'diamond', min: 1600, div: true }, { n: 'Master', k: 'master', min: 1800, div: false },
+  { n: 'Grandmaster', k: 'grandmaster', min: 2000, div: false }, { n: 'Challenger', k: 'challenger', min: 2200, div: false },
+];
 const POS_LABEL = { nom: 'un nom', verbe: 'un verbe (à l\'infinitif)', adjectif: 'un adjectif' };
 
 /* ---------- Contre-la-montre ---------- */
@@ -442,9 +449,29 @@ function bestGuess() {
 }
 
 /* ---------- Rendu ---------- */
+// Navigation : pile des écrans visités, pour le bouton « Retour »
+const NAV = { cur: 'loading', stack: [], skip: false };
+const OPENERS = { home: () => goHome() }; // écran -> fonction qui le réaffiche (complété par multi.js et account.js)
 function showView(name) {
+  if (name !== NAV.cur) {
+    if (!NAV.skip && NAV.cur !== 'loading') { NAV.stack.push(NAV.cur); if (NAV.stack.length > 30) NAV.stack.shift(); }
+    NAV.cur = name;
+  }
+  NAV.skip = false;
+  if (name === 'home') NAV.stack = [];
   for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== 'view-' + name;
+  $('#backbar').hidden = name === 'home' || name === 'loading';
   if (name !== 'game') { stopTimer(); setHeat(0); }
+}
+function goBack() {
+  const cur = NAV.cur;
+  if (cur === 'game' && G && !G.over && G.mode === 'chrono' && !confirm('Quitter la partie en cours ?')) return;
+  if ((cur === 'lobby' || cur === 'mgame') && window.backFromRoom) return window.backFromRoom();
+  while (NAV.stack.length) {
+    const v = NAV.stack.pop();
+    if (v !== cur && OPENERS[v]) { NAV.skip = true; return OPENERS[v](); }
+  }
+  goHome();
 }
 function msg(text, warn = false) { const m = $('#g-msg'); m.textContent = text; m.className = 'g-msg' + (warn ? ' warn' : ''); }
 function shake(el) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
@@ -733,7 +760,21 @@ function openHelp() {
       ${z('trouve', '100 °C', 'le mot secret')}
     </table>
     <p class="muted">Le <b>rang</b> compte plus que la température : « #37 » veut dire que ton mot est le 37<sup>e</sup> plus proche du mot secret sur tout le dictionnaire.</p>
-    <p class="muted">Les pluriels et verbes conjugués sont acceptés, ce sont des mots à part entière. Les accents sont facultatifs.</p>`);
+    <p class="muted">Les pluriels et verbes conjugués sont acceptés, ce sont des mots à part entière. Les accents sont facultatifs.</p>
+    <h3>Ranked : rangs et MMR</h3>
+    <p>La ranked est une Course chacun pour soi à 4 ou 8 joueurs (10 min, sans indice, mots des autres cachés). Chaque partie fait monter ou descendre ton <b>MMR</b>, qui donne ton <b>rang</b>.
+    Tout le monde commence à <b>900 MMR</b> (Silver II) ; le rang s'affiche après <b>5 parties de placement</b>.</p>
+    <table class="mode-table rank-rules"><thead><tr><th>Rang</th><th>MMR</th><th>Divisions</th></tr></thead><tbody>${RANK_TIERS.map((t, i) =>
+      `<tr><td><span class="rank-badge tier-${t.k}">${t.n}</span></td><td>${i === 0 ? 'moins de 600' : RANK_TIERS[i + 1] ? `${t.min} – ${RANK_TIERS[i + 1].min - 1}` : `${t.min} et plus`}</td>`
+      + `<td>${t.div ? 'IV → I, une tous les 50 MMR' : '–'}</td></tr>`).join('')}</tbody></table>
+    <p><b>Calcul du MMR après une partie :</b></p>
+    <ul class="rules-list">
+      <li><b>Résultat face aux attentes</b> : on compare ta place (1<sup>er</sup> = tu bats tout le monde) à ce que prévoyait l'écart de MMR. Battre plus fort que soi rapporte beaucoup, perdre contre plus faible coûte cher.</li>
+      <li><b>Performance</b> : même sans trouver, être passé tout près du mot (meilleur rang atteint) limite la perte ou augmente le gain par rapport aux autres joueurs de la partie.</li>
+      <li><b>Série de victoires</b> : +2 par victoire classée d'affilée (jusqu'à +8).</li>
+      <li><b>Calibration</b> : les écarts sont plus grands pendant les premières parties, puis se stabilisent. Les parties à 8 pèsent un peu plus que celles à 4.</li>
+      <li><b>Abandon</b> : quitter une partie en cours te classe dernier, avec 10 MMR de pénalité en plus.</li>
+    </ul>`);
 }
 
 function openStats() {
@@ -863,6 +904,7 @@ $('#btn-home').addEventListener('click', () => {
   goHome();
 });
 $('#btn-help').addEventListener('click', openHelp);
+$('#btn-back').addEventListener('click', goBack);
 $('#btn-stats').addEventListener('click', openStats);
 $('#btn-settings').addEventListener('click', openSettings);
 

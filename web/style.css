@@ -554,12 +554,16 @@ select.field { width: auto; padding: 6px 12px; border-radius: var(--pill); }
 .mmr-big small { font-size: .9rem; color: var(--muted); }
 .rank-badge { display: inline-block; font-family: var(--f-display); font-stretch: 85%; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; font-size: .78rem;
   padding: 3px 12px; border-radius: var(--pill); border: 1.5px solid var(--ink); background: var(--surface-2); color: var(--ink); white-space: nowrap; }
+.rank-badge.tier-iron { background: #8a8f98; color: #faf8f3; }
 .rank-badge.tier-bronze { background: #c98a5a; }
-.rank-badge.tier-argent { background: #c9ccd3; }
-.rank-badge.tier-or { background: var(--brulant); }
-.rank-badge.tier-platine { background: #8fd3cf; }
-.rank-badge.tier-diamant { background: var(--froid); color: #faf8f3; }
-.rank-badge.tier-maitre { background: var(--ink); color: var(--brulant); }
+.rank-badge.tier-silver { background: #d3d6dc; }
+.rank-badge.tier-gold { background: var(--brulant); }
+.rank-badge.tier-platinum { background: #8fd3cf; }
+.rank-badge.tier-emerald { background: #2fae74; color: #faf8f3; }
+.rank-badge.tier-diamond { background: #6f8ff0; color: #faf8f3; }
+.rank-badge.tier-master { background: #a35ad6; color: #faf8f3; }
+.rank-badge.tier-grandmaster { background: #c8323c; color: #faf8f3; }
+.rank-badge.tier-challenger { background: linear-gradient(90deg, #ffd25a, #7fd8ff); }
 .rank-badge.tier-none { background: transparent; color: var(--muted); border-style: dashed; }
 .up { color: #1f8a4c; }
 .down { color: var(--chaud); }
@@ -602,3 +606,14 @@ select.field { width: auto; padding: 6px 12px; border-radius: var(--pill); }
 .mode-table td.actions { display: flex; gap: 4px; justify-content: flex-end; }
 .mode-table tr.banned td { opacity: .55; }
 main:has(#view-admin:not([hidden])) { max-width: 1040px; }
+
+/* Bouton Retour */
+.backbar { margin: 0 0 10px; }
+.back-btn { background: none; border: 1.5px solid var(--line); border-radius: var(--pill); padding: 5px 14px; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
+.back-btn:hover { border-color: var(--ink); background: var(--surface); }
+/* Progression de rang, détail MMR */
+.rank-prog { display: block; height: 6px; border-radius: 3px; background: var(--surface-2); margin: 6px 0 2px; overflow: hidden; max-width: 220px; }
+.rank-prog i { display: block; height: 100%; border-radius: 3px; background: var(--ink); }
+.mmr-line .mmr-parts { flex-basis: 100%; font-size: .85rem; }
+.mmr-line .rank-change { flex-basis: 100%; font-weight: 700; color: var(--ink); }
+.rank-rules td { vertical-align: middle; }

@@ -38,6 +38,8 @@ function setUser(user, token) {
 }
 
 const rankBadge = r => `<span class="rank-badge tier-${r.tier}">${esc(r.name)}</span>`;
+const rankProgress = u => u.rank.next && u.rank.floor != null
+  ? `<span class="rank-prog" title="Progression vers ${esc(u.rank.nextName)}"><i style="width:${Math.max(3, Math.min(100, (u.mmr - u.rank.floor) / (u.rank.next - u.rank.floor) * 100)).toFixed(0)}%"></i></span>` : '';
 const fmtDate = t => new Date(t * 1000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 const fmtAgo = t => {
   const s = Date.now() / 1000 - t;
@@ -141,8 +143,9 @@ function statsHtml(st, own) {
     + `<td>${r.players > 1 ? `${r.place}<sup>e</sup>/${r.players}` : r.won ? 'Gagné' : '–'}</td><td>${r.guesses}</td>`
     + `<td>${r.mmrDelta != null ? `<span class="delta ${r.mmrDelta >= 0 ? 'up' : 'down'}">${r.mmrDelta >= 0 ? '+' : ''}${r.mmrDelta}</span>` : ''}</td>`
     + `<td class="muted small">${fmtAgo(r.at)}</td></tr>`).join('');
-  const nextRank = u.rank.next ? `<span class="muted small">prochain rang à ${u.rank.next} MMR</span>`
-    : u.rank.tier === 'none' ? `<span class="muted small">encore ${u.rank.left} partie${u.rank.left > 1 ? 's' : ''} classée${u.rank.left > 1 ? 's' : ''} pour être classé</span>` : '';
+  const nextRank = u.rank.tier === 'none'
+    ? `<span class="muted small">Placement : encore ${u.rank.left} partie${u.rank.left > 1 ? 's' : ''} classée${u.rank.left > 1 ? 's' : ''} avant d'avoir un rang</span>`
+    : u.rank.next ? `<span class="muted small">${esc(u.rank.nextName)} à ${u.rank.next} MMR (encore ${u.rank.next - u.mmr})</span>${rankProgress(u)}` : '';
   return `<div class="card rank-card"><div>${rankBadge(u.rank)}<div class="mmr-big">${u.mmr}<small> MMR</small></div>${nextRank}</div>`
     + `<div class="rank-side"><div class="stat"><b>${u.rankedGames}</b><span>parties classées</span></div>`
     + `<div class="stat"><b class="${st.weekly >= 0 ? 'up' : 'down'}">${st.weekly >= 0 ? '+' : ''}${st.weekly}</b><span>cette semaine</span></div></div>`
@@ -212,9 +215,9 @@ function openRanked(size, autoJoin = false) {
   }
   const u = ACC.user;
   v.innerHTML = head
-    + `<div class="card rank-card"><div>${rankBadge(u.rank)}<div class="mmr-big">${u.mmr}<small> MMR</small></div></div>`
+    + `<div class="card rank-card"><div>${rankBadge(u.rank)}<div class="mmr-big">${u.mmr}<small> MMR</small></div>${rankProgress(u)}</div>`
     + `<div class="rank-side muted small">Course classique, chacun pour soi : le premier qui trouve le mot gagne. ${10} minutes, sans indice, mots des autres cachés.
-       Tu gagnes ou perds du MMR selon ta place et le niveau des autres.</div></div>`
+       Tu gagnes ou perds du MMR selon ta place, le niveau des autres et ta performance. <button class="link-btn" data-r="rules">Comment est calculé le MMR ?</button></div></div>`
     + `<div class="card"><h2 class="card-title">Taille de la partie</h2>`
     + `<span class="seg" id="r-size"><button type="button" data-size="4" aria-pressed="${ACC.size === 4}">4 joueurs</button><button type="button" data-size="8" aria-pressed="${ACC.size === 8}">8 joueurs</button></span>`
     + `<div id="r-state" class="r-state"></div>`
@@ -255,6 +258,7 @@ function renderRanked(st) {
 }
 $('#view-ranked').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.r === 'rules') { openHelp(); setTimeout(() => $('.rank-rules')?.scrollIntoView({ block: 'start' }), 50); return; }
   if (b.dataset.r) return openAccount(b.dataset.r, 'Connecte-toi pour jouer en ranked.');
   if (b.dataset.size) {
     ACC.size = Number(b.dataset.size);
@@ -266,6 +270,8 @@ $('#view-ranked').addEventListener('click', async e => {
   if (b.id === 'r-cancel') { stopPoll(); try { await aapi('ranked/leave'); } catch { /* rien */ } pollRanked(false); }
 });
 window.openRanked = openRanked;
+Object.assign(OPENERS, { account: () => openAccount('login'), profile: () => openProfile(), ranked: () => openRanked(),
+  board: () => openBoard(), admin: () => openAdmin() });
 
 /* ---------- Classements ---------- */
 async function openBoard(kind = ACC.boardKind) {
@@ -292,7 +298,7 @@ $('#view-board').addEventListener('click', e => {
 });
 
 /* ---------- Tableau de bord admin ---------- */
-function barChart(data, key, label) {
+function barChart(data, key, label, hours = false) {
   // une seule série : barres fines à bout arrondi, valeur au survol
   const W = 340, H = 120, P = 18, n = data.length;
   const max = Math.max(1, ...data.map(d => d[key]));
@@ -301,11 +307,17 @@ function barChart(data, key, label) {
     const h = d[key] / max * (H - 2 * P), x = P + i * bw + 2, w = Math.max(2, bw - 4), y = H - P - h;
     return `<g><rect class="hit" x="${P + i * bw}" y="${P}" width="${bw}" height="${H - 2 * P}" fill="transparent"/>`
       + (d[key] ? `<path d="M${x},${H - P}V${y + 3}q0,-3 3,-3h${w - 6}q3,0 3,3V${H - P}Z" fill="var(--ink)"/>` : '')
-      + `<title>${d.day.slice(5).split('-').reverse().join('/')} : ${d[key]} ${label}</title></g>`;
+      + `<title>${hours ? d.label : d.day.slice(5).split('-').reverse().join('/')} : ${d[key]} ${label}</title></g>`;
   }).join('');
-  const ticks = [0, n - 1].map(i => `<text x="${P + i * bw + bw / 2}" y="${H - 4}" text-anchor="middle">${data[i].day.slice(5).split('-').reverse().join('/')}</text>`).join('');
-  return `<svg class="curve bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="${label} par jour sur 14 jours">`
+  const tickAt = hours ? [0, 6, 12, 18, 23] : [0, n - 1];
+  const ticks = tickAt.map(i => `<text x="${P + i * bw + bw / 2}" y="${H - 4}" text-anchor="middle">${hours ? data[i].label : data[i].day.slice(5).split('-').reverse().join('/')}</text>`).join('');
+  return `<svg class="curve bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="${label} ${hours ? 'par heure' : 'par jour sur 14 jours'}">`
     + `<line x1="${P}" x2="${W - P}" y1="${H - P}" y2="${H - P}" stroke="var(--line-soft)"/><text x="2" y="${P + 3}">${max}</text>${bars}${ticks}</svg>`;
+}
+function hoursChart(utc) {
+  const off = -new Date().getTimezoneOffset() / 60; // heure locale = UTC + décalage
+  const local = Array.from({ length: 24 }, (_, h) => utc[((h - off) % 24 + 24) % 24] || 0);
+  return barChart(local.map((n, h) => ({ day: `0000-00-${String(h).padStart(2, '0')}`, n, label: `${h} h` })), 'n', 'parties', true);
 }
 function hbars(rows, labelKey, valKey) {
   const max = Math.max(1, ...rows.map(r => r[valKey]));
@@ -330,10 +342,12 @@ async function openAdmin() {
   $('#ad-body').innerHTML =
     `<h2 class="section-label">En direct</h2><div class="statrow">${tile(L.online, 'joueurs connectés')}${tile(L.playing, 'parties en cours')}${tile(L.ranked, 'ranked en cours')}${tile((L.queue['4'] || 0) + (L.queue['8'] || 0), 'en file ranked')}${tile(d.visitorsToday, 'visiteurs aujourd\'hui')}</div>`
     + `<h2 class="section-label">Joueurs</h2><div class="statrow">${tile(U.total, 'comptes')}${tile(U.new7, 'nouveaux (7 j)')}${tile(U.active1, 'actifs (24 h)')}${tile(U.active7, 'actifs (7 j)')}${tile(U.banned, 'suspendus')}</div>`
-    + `<h2 class="section-label">Parties</h2><div class="statrow">${tile(G.total, 'parties')}${tile(G.today, 'dernières 24 h')}${tile(G.week, '7 jours')}${tile(G.plays, 'participations')}${tile(G.guesses, 'mots proposés')}</div>`
+    + `<h2 class="section-label">Parties</h2><div class="statrow">${tile(G.total, 'parties')}${tile(G.today, 'dernières 24 h')}${tile(G.week, '7 jours')}${tile(G.plays, 'participations')}${tile(G.guesses, 'mots proposés')}${tile(G.avgGuessesWin ?? '–', 'coups moyens pour trouver')}</div>`
     + `<div class="m-split"><div class="card"><h2 class="card-title">Parties par jour</h2>${barChart(d.daily.map(x => ({ ...x, games: x.solo + x.multi + x.ranked })), 'games', 'parties')}`
     + `<p class="muted small">14 derniers jours · ${d.daily.reduce((a, x) => a + x.solo, 0)} solo, ${d.daily.reduce((a, x) => a + x.multi, 0)} multi, ${d.daily.reduce((a, x) => a + x.ranked, 0)} ranked</p></div>`
     + `<div class="card"><h2 class="card-title">Visiteurs uniques par jour</h2>${barChart(d.daily, 'visitors', 'visiteurs')}<p class="muted small">Navigateurs différents ayant ouvert le jeu.</p></div></div>`
+    + `<div class="m-split"><div class="card"><h2 class="card-title">Joueurs par rang</h2>${hbars(d.rankDist.filter(r => r.n || r.tier !== 'none'), 'name', 'n')}<p class="muted small">Comptes ayant joué au moins une ranked.</p></div>`
+    + `<div class="card"><h2 class="card-title">Heures de pointe</h2>${hoursChart(d.hoursUtc)}<p class="muted small">Parties lancées par heure (30 derniers jours, ton heure locale).</p></div></div>`
     + `<div class="card"><h2 class="card-title">Parties par mode</h2>${d.modes.length ? hbars(d.modes.map(m => ({ l: `${kindLabel[m.kind] || m.kind} · ${m.mode}`, n: m.n })), 'l', 'n') : '<p class="muted small">Aucune partie.</p>'}</div>`
     + `<div class="m-split">${wordTable(d.wordsHard, 'Mots les plus durs')}${wordTable(d.wordsEasy, 'Mots les plus faciles')}</div>`
     + `<div class="m-split">${wordTable(d.wordsPlayed, 'Mots secrets les plus joués')}`

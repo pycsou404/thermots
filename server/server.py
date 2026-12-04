@@ -586,19 +586,33 @@ class Room:
             try:
                 ids = [p.user_id for p in order if p.user_id]
                 cur = accounts.users_mmr(ids)
-                ordered = [(p.user_id, *cur[p.user_id]) for p in order if p.user_id in cur]
-                deltas = accounts.mmr_changes(ordered)
-                accounts.apply_mmr(deltas)
+                entries = []
+                for p in order:
+                    if p.user_id not in cur:
+                        continue
+                    ranks = [g["rank"] for g in p.guesses if not g["hint"] and g["rank"]]
+                    found = p.found_at is not None
+                    entries.append({"uid": p.user_id, "mmr": cur[p.user_id][0], "games": cur[p.user_id][1],
+                                    "perf": accounts.perf_from_rank(found, min(ranks) if ranks else None),
+                                    "forfeit": p in self.forfeits, "streak": accounts.win_streak(p.user_id)})
+                changes = accounts.mmr_changes(entries)
+                accounts.apply_mmr(changes)
                 self.end["mmr"] = {}
                 for p in order:
-                    if p.user_id in deltas:
+                    c = changes.get(p.user_id)
+                    if c:
                         before, games = cur[p.user_id]
-                        new = before + deltas[p.user_id]
-                        self.end["mmr"][p.pid] = {"before": before, "delta": deltas[p.user_id], "mmr": new,
-                                                  "rank": accounts.rank_of(new, games + 1)["name"]}
+                        new = before + c["delta"]
+                        old_rank = accounts.rank_of(before, games)
+                        new_rank = accounts.rank_of(new, games + 1)
+                        self.end["mmr"][p.pid] = {"before": before, "delta": c["delta"], "mmr": new, "parts": c["parts"],
+                                                  "expected": c["expected"], "rank": new_rank["name"], "tier": new_rank["tier"],
+                                                  "change": "up" if new_rank["name"] != old_rank["name"] and c["delta"] > 0
+                                                  else "down" if new_rank["name"] != old_rank["name"] else None}
                 for r in rows:
-                    if r["user_id"] in deltas:
-                        r["mmr_before"], r["mmr_delta"] = cur[r["user_id"]][0], deltas[r["user_id"]]
+                    c = changes.get(r["user_id"])
+                    if c:
+                        r["mmr_before"], r["mmr_delta"] = cur[r["user_id"]][0], c["delta"]
             except Exception as e:
                 sys.stderr.write(f"[db] MMR : {e!r}\n")
         for p in self.forfeits:

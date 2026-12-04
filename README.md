@@ -32,7 +32,10 @@ Puis ouvrir http://localhost:8137. Le serveur sert le jeu et gère les salons mu
 - **Comptes** (e-mail + mot de passe, facultatifs) : statistiques par mode, historique, MMR. Mots de passe hachés (scrypt).
 - **Ranked** : file d'attente 4 ou 8 joueurs, Course chacun pour soi, 10 min, sans indice, mots des autres cachés.
   Si la file ne se remplit pas, la partie part après 1 min avec les joueurs présents (2 minimum).
-  MMR façon Elo à plusieurs (départ 1000), rangs Bronze → Maître après 3 parties de placement. Quitter = dernière place.
+  Rangs façon LoL / Valorant : Iron, Bronze, Silver, Gold, Platinum, Emerald, Diamond (divisions IV → I tous les 50 MMR),
+  puis Master (1800), Grandmaster (2000), Challenger (2200). Départ à 900 (Silver II), rang affiché après 5 parties de placement.
+  MMR : Elo à plusieurs (résultat face à l'attendu selon le MMR des adversaires) + performance (meilleur rang atteint)
+  + série de victoires, K plus fort pendant la calibration. Quitter = dernière place et −10.
 - **Classements** : de la semaine (MMR gagné depuis lundi) et général.
 - **Tableau de bord admin** (comptes listés dans `ADMIN_EMAILS`) : joueurs, parties, visiteurs, mots les plus durs ou
   proposés, suspension de joueurs, lien de nouveau mot de passe, mots retirés des mots secrets.

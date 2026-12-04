@@ -6,7 +6,7 @@
 <title>Thermots — trouve le mot secret</title>
 <meta name="description" content="Tu tapes un mot, le jeu te dit à quel point tu chauffes. Trouve le mot secret.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23141414'/><rect x='13' y='5' width='6' height='16' fill='%23efebe3'/><circle cx='16' cy='23' r='6' fill='%23e8452c'/></svg>">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <div id="heat" aria-hidden="true"></div>
@@ -24,6 +24,7 @@
 </header>
 
 <main id="main">
+  <div id="backbar" class="backbar" hidden><button id="btn-back" class="back-btn">← Retour</button></div>
   <section id="view-loading" class="view loading">
     <div class="spinner" aria-hidden="true"></div>
     <p>Chargement du dictionnaire… <span id="load-pct"></span></p>
@@ -193,9 +194,9 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="config.js?v=6"></script>
-<script src="game.js?v=6"></script>
-<script src="multi.js?v=6"></script>
-<script src="account.js?v=6"></script>
+<script src="config.js?v=7"></script>
+<script src="game.js?v=7"></script>
+<script src="multi.js?v=7"></script>
+<script src="account.js?v=7"></script>
 </body>
 </html>
