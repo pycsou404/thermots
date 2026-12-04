@@ -871,5 +871,5 @@ loadData().then(() => {
   if (window.onBrulantReady && window.onBrulantReady()) return; // le multi reprend la main (lien d'invitation, reconnexion)
   if (!store.get('seenHelp', false)) { store.set('seenHelp', true); openHelp(); }
 }).catch(() => {
-  $('#view-loading').innerHTML = '<p>Impossible de charger les données du jeu.</p><p class="muted">Lance-le via un serveur web local (voir README), pas en ouvrant le fichier directement.</p>';
+  $('#view-loading').innerHTML = '<p>Impossible de charger les données du jeu.</p><p class="muted">' + (location.protocol === 'file:' ? 'Lance-le via un serveur web local (voir README), pas en ouvrant le fichier directement.' : 'Recharge la page avec Ctrl+F5. Si ça persiste, vérifie ta connexion.') + '</p>';
 });
