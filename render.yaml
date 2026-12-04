@@ -16,13 +16,11 @@ services:
         sync: false
       - key: SITE_URL          # adresse du jeu, pour les liens « mot de passe oublié »
         value: https://pycsou404.github.io/thermots
-      - key: SMTP_HOST         # envoi d'e-mails (facultatif) : ex. smtp-relay.brevo.com
+      - key: BREVO_API_KEY     # envoi des e-mails « mot de passe oublié » (clé API Brevo, gratuite)
         sync: false
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_USER
+      - key: MAIL_FROM         # adresse expéditrice validée dans Brevo
         sync: false
-      - key: SMTP_PASS
+      - key: TWITCH_CLIENT_ID  # connexion avec Twitch (appli créée sur dev.twitch.tv)
         sync: false
-      - key: MAIL_FROM         # ex. Thermots <adresse@vérifiée>
+      - key: TWITCH_CLIENT_SECRET
         sync: false

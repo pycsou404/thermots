@@ -4,6 +4,7 @@ Tout ce qui touche à la base de données, sans rien savoir des salons (server.p
 """
 import hashlib
 import hmac
+import json
 import math
 import os
 import re
@@ -12,6 +13,7 @@ import smtplib
 import ssl
 import sys
 import time
+import urllib.request
 from collections import defaultdict
 from email.message import EmailMessage
 
@@ -107,12 +109,12 @@ def rank_table():
 
 
 def public_user(row):
-    uid, email, name, is_admin, mmr, games = row
-    return {"id": uid, "email": email, "name": name, "admin": bool(is_admin), "mmr": mmr,
-            "rankedGames": games, "rank": rank_of(mmr, games)}
+    uid, email, name, is_admin, mmr, games, twitch, avatar = row
+    return {"id": uid, "email": None if email.startswith("twitch:") else email, "name": name, "admin": bool(is_admin),
+            "mmr": mmr, "rankedGames": games, "rank": rank_of(mmr, games), "twitch": twitch, "avatar": avatar}
 
 
-USER_COLS = "id, email, name, is_admin, mmr, ranked_games"
+USER_COLS = "id, email, name, is_admin, mmr, ranked_games, twitch_login, avatar"
 
 
 # ---------------------------------------------------------------- comptes
@@ -177,15 +179,15 @@ def user_from_token(token):
     """Utilisateur connecté (ou None). Met à jour « vu pour la dernière fois » au plus une fois par minute."""
     if not token or len(token) < 20:
         return None
-    row = db.one(f"SELECT u.id, u.email, u.name, u.is_admin, u.mmr, u.ranked_games, u.banned FROM sessions s "
+    row = db.one(f"SELECT u.id, u.email, u.name, u.is_admin, u.mmr, u.ranked_games, u.twitch_login, u.avatar, u.banned FROM sessions s "
                  f"JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?", (_th(token), time.time()))
-    if not row or row[6]:
+    if not row or row[8]:
         return None
     t = time.time()
     if t - _seen.get(row[0], 0) > 60:
         _seen[row[0]] = t
         db.later(db.run, "UPDATE users SET last_seen = ? WHERE id = ?", (t, row[0]))
-    return public_user(row[:6])
+    return public_user(row[:8])
 
 
 def change_name(user, name):
@@ -201,6 +203,8 @@ def change_name(user, name):
 
 def change_password(user, old, new):
     row = db.one("SELECT pw_hash FROM users WHERE id = ?", (user["id"],))
+    if row and not row[0]:
+        raise AuthError("Ce compte se connecte avec Twitch : il n'a pas de mot de passe.")
     if not row or not check_pw(str(old or ""), row[0]):
         raise AuthError("Mot de passe actuel incorrect.")
     if len(str(new or "")) < 8:
@@ -210,15 +214,29 @@ def change_password(user, old, new):
 
 # ---------------------------------------------------------------- mot de passe oublié
 def mail_configured():
-    return bool(os.environ.get("SMTP_HOST") and os.environ.get("MAIL_FROM"))
+    return bool(os.environ.get("MAIL_FROM") and (os.environ.get("BREVO_API_KEY") or os.environ.get("SMTP_HOST")))
 
 
-def send_mail(to, subject, text):
+def send_mail(to, subject, text, html=None):
+    """Brevo (API HTTP, marche sur l'offre gratuite de Render qui bloque le SMTP) ou, à défaut, un serveur SMTP."""
+    if os.environ.get("BREVO_API_KEY"):
+        body = {"sender": {"name": os.environ.get("MAIL_NAME", "Thermots"), "email": os.environ["MAIL_FROM"]},
+                "to": [{"email": to}], "subject": subject, "textContent": text}
+        if html:
+            body["htmlContent"] = html
+        req = urllib.request.Request("https://api.brevo.com/v3/smtp/email", data=json.dumps(body).encode("utf-8"), method="POST",
+                                     headers={"api-key": os.environ["BREVO_API_KEY"], "Content-Type": "application/json",
+                                              "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            r.read()
+        return
     msg = EmailMessage()
     msg["From"] = os.environ["MAIL_FROM"]
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(text)
+    if html:
+        msg.add_alternative(html, subtype="html")
     host, port = os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", "587"))
     with smtplib.SMTP(host, port, timeout=20) as s:
         s.starttls(context=ssl.create_default_context())
@@ -239,8 +257,13 @@ def forgot(email, ip, site):
     link = f"{(SITE_URL or site).rstrip('/')}/?reset={token}"
     text = (f"Bonjour,\n\nPour choisir un nouveau mot de passe Thermots, ouvre ce lien (valable {RESET_MINUTES} minutes) :\n\n"
             f"{link}\n\nSi tu n'as rien demandé, ignore ce message.\n")
+    html = (f'<div style="font-family:system-ui,sans-serif;font-size:16px;line-height:1.5;color:#1d1b18">'
+            f'<p>Bonjour,</p><p>Pour choisir un nouveau mot de passe <b>Thermots</b>, clique sur ce bouton (lien valable {RESET_MINUTES} minutes) :</p>'
+            f'<p><a href="{link}" style="display:inline-block;background:#ff5a1f;color:#fff;padding:12px 22px;border-radius:999px;'
+            f'text-decoration:none;font-weight:700">Choisir un nouveau mot de passe</a></p>'
+            f'<p style="font-size:13px;color:#6b665e">Ou copie ce lien : {link}<br>Si tu n\'as rien demandé, ignore ce message.</p></div>')
     if mail_configured():
-        db.later(send_mail, email, "Thermots : nouveau mot de passe", text)
+        db.later(send_mail, email, "Thermots : nouveau mot de passe", text, html)
     else:
         sys.stderr.write(f"[mail non configuré] lien de réinitialisation pour {email} : {link}\n")
 
@@ -255,6 +278,48 @@ def reset_password(token, password):
     db.run("DELETE FROM sessions WHERE user_id = ?", (row[0],))
     db.run("UPDATE users SET pw_hash = ? WHERE id = ?", (hash_pw(str(password)), row[0]))
     return _new_session(row[0]), get_user(row[0])
+
+
+# ---------------------------------------------------------------- connexion avec Twitch
+def _free_name_chars(name):
+    return "".join(ch for ch in " ".join(str(name).split()) if NAME_RE.match("aa" + ch)).strip()
+
+
+def _free_name(name):
+    name = _free_name_chars(name)[:16].strip()
+    if len(name) < 3:
+        name = (name + "joueur")[:16]
+    base, k = name, 2
+    while db.one("SELECT 1 FROM users WHERE name_lc = ?", (name.lower(),)):
+        suffix = str(k)
+        name = base[:16 - len(suffix)] + suffix
+        k += 1
+    return name
+
+
+def twitch_account(tw, link_uid=None):
+    """tw : utilisateur renvoyé par l'API Twitch (id, login, display_name, profile_image_url).
+    Connecte le compte lié, lie Twitch au compte connecté (link_uid) ou crée un compte."""
+    tid, login = str(tw["id"]), str(tw["login"])
+    display = str(tw.get("display_name") or login)
+    avatar = str(tw.get("profile_image_url") or "")[:300]
+    row = db.one("SELECT id, banned FROM users WHERE twitch_id = ?", (tid,))
+    if row:
+        if link_uid and row[0] != link_uid:
+            raise AuthError("Ce compte Twitch est déjà lié à un autre compte Thermots.")
+        if row[1]:
+            raise AuthError("Ce compte a été suspendu.")
+        db.run("UPDATE users SET twitch_login = ?, avatar = ? WHERE id = ?", (login, avatar, row[0]))
+        return _new_session(row[0]), get_user(row[0])
+    if link_uid:
+        db.run("UPDATE users SET twitch_id = ?, twitch_login = ?, avatar = ? WHERE id = ?", (tid, login, avatar, link_uid))
+        return _new_session(link_uid), get_user(link_uid)
+    name = _free_name(display if len(_free_name_chars(display)) >= 3 else login)
+    t = time.time()
+    uid = db.insert("INSERT INTO users (email, name, name_lc, pw_hash, created, last_seen, is_admin, mmr, twitch_id, twitch_login, avatar) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (f"twitch:{tid}", name, name.lower(), "", t, t, 0, MMR_START, tid, login, avatar))
+    return _new_session(uid), get_user(uid)
 
 
 # ---------------------------------------------------------------- enregistrement des parties

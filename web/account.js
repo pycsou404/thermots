@@ -9,6 +9,26 @@ const VID = (() => {
   return v;
 })();
 
+// Retour de la connexion Twitch : le serveur renvoie ici avec #twitch=JETON (ou #twitch_error=message)
+(() => {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (!h.has('twitch') && !h.has('twitch_error')) return;
+  if (h.get('twitch')) { ACC.token = h.get('twitch'); store.set('auth', ACC.token); ACC.twitchWelcome = true; }
+  ACC.twitchError = h.get('twitch_error') || '';
+  history.replaceState(null, '', location.pathname + location.search);
+})();
+const TW_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.3 3 3 6.4v13.3h4.6V22h2.6l2.4-2.3h3.7l5-4.9V3H4.3zm15.4 10.9-2.9 2.9h-4.6l-2.4 2.3v-2.3H5.9V4.7h13.8v9.2zM16.8 8h-1.7v4.9h1.7V8zm-4.6 0h-1.7v4.9h1.7V8z"/></svg>';
+async function twitchConnect(btn) {
+  if (btn) btn.disabled = true;
+  store.set('afterTwitch', $('#view-stream').hidden ? '' : 'stream');
+  try {
+    const r = await aapi('auth/twitch/url', { back: location.href.split('#')[0] });
+    location.href = r.url;
+  } catch (e) { toast(accMsg(e)); if (btn) btn.disabled = false; }
+}
+const twitchBtn = (label = 'Se connecter avec Twitch') => ACC.twitch
+  ? `<button type="button" class="btn btn-twitch btn-block" data-twitch>${TW_ICON}${label}</button>` : '';
+
 async function aapi(path, body = {}) {
   let r;
   try {
@@ -79,15 +99,24 @@ function openAccount(tab = 'login', note = '') {
   };
   const tabs = tab === 'login' || tab === 'register'
     ? `<span class="seg acc-tabs"><button type="button" data-tab="login" aria-pressed="${tab === 'login'}">Connexion</button><button type="button" data-tab="register" aria-pressed="${tab === 'register'}">Inscription</button></span>` : '';
+  const tw = (tab === 'login' || tab === 'register') && ACC.twitch
+    ? `<div class="card">${twitchBtn(tab === 'register' ? 'Créer mon compte avec Twitch' : 'Se connecter avec Twitch')}<p class="muted small">Le plus rapide : pas de mot de passe, ton pseudo Twitch est repris.</p></div><div class="or-sep">ou avec un e-mail</div>` : '';
   v.innerHTML = `<h1 class="g-title">${tab === 'reset' ? 'Nouveau mot de passe' : 'Ton compte'}</h1>`
     + `<p class="pitch">${note || 'Un compte garde tes statistiques, ton MMR et donne accès à la ranked. On peut toujours jouer sans.'}</p>`
-    + tabs + forms[tab] + '<p id="acc-msg" class="g-msg warn" role="status"></p>';
+    + tw + tabs + forms[tab] + '<p id="acc-msg" class="g-msg warn" role="status"></p>';
   v.querySelector('input')?.focus();
 }
 $('#main').addEventListener('click', e => {
   const t = e.target.closest('#view-account [data-tab]');
   if (t) openAccount(t.dataset.tab);
+  const tw = e.target.closest('[data-twitch]');
+  if (tw) twitchConnect(tw);
 });
+// Après une connexion : reprendre ce qu'on voulait faire (rejoindre un live…), sinon le profil
+function afterLogin() {
+  const f = ACC.after; ACC.after = null;
+  return f ? f() : openProfile();
+}
 $('#main').addEventListener('submit', async e => {
   const f = e.target.closest('.acc-form');
   if (!f) return;
@@ -100,10 +129,10 @@ $('#main').addEventListener('submit', async e => {
   try {
     if (f.dataset.f === 'login') {
       const r = await aapi('auth/login', { email: val('a-email'), password: val('a-pw') });
-      setUser(r.user, r.auth); toast(`Bienvenue ${r.user.name} !`); openProfile();
+      setUser(r.user, r.auth); toast(`Bienvenue ${r.user.name} !`); afterLogin();
     } else if (f.dataset.f === 'register') {
       const r = await aapi('auth/register', { email: val('a-email'), name: val('a-name'), password: val('a-pw') });
-      setUser(r.user, r.auth); toast('Compte créé !'); openProfile();
+      setUser(r.user, r.auth); toast('Compte créé !'); afterLogin();
     } else if (f.dataset.f === 'forgot') {
       const r = await aapi('auth/forgot', { email: val('a-email') });
       out.className = 'g-msg';
@@ -167,10 +196,13 @@ async function openProfile() {
     + '<button class="btn btn-small" data-p="logout">Se déconnecter</button></div></div>'
     + '<div id="p-stats"><p class="muted">Chargement des statistiques…</p></div>'
     + `<details class="card acc-edit"><summary class="card-title">Modifier mon compte</summary>
-        <form class="acc-inline" data-e="name"><label class="lbl" for="p-name">Pseudo</label><div class="row"><input id="p-name" class="field" maxlength="16" value="${esc(u.name)}"><button class="btn">Changer</button></div></form>
-        <form class="acc-inline" data-e="password"><label class="lbl" for="p-old">Mot de passe actuel</label><input id="p-old" class="field" type="password" autocomplete="current-password">
+        <form class="acc-inline" data-e="name"><label class="lbl" for="p-name">Pseudo</label><div class="row"><input id="p-name" class="field" maxlength="16" value="${esc(u.name)}"><button class="btn">Changer</button></div></form>`
+    + (u.email ? `<form class="acc-inline" data-e="password"><label class="lbl" for="p-old">Mot de passe actuel</label><input id="p-old" class="field" type="password" autocomplete="current-password">
         <label class="lbl" for="p-new">Nouveau mot de passe</label><div class="row"><input id="p-new" class="field" type="password" autocomplete="new-password" minlength="8"><button class="btn">Changer</button></div></form>
-        <p class="muted small">E-mail du compte : ${esc(u.email)}</p></details>`;
+        <p class="muted small">E-mail du compte : ${esc(u.email)}</p>` : '')
+    + (u.twitch ? `<p class="tw-name">${u.avatar ? `<img src="${esc(u.avatar)}" alt="">` : ''}<span>Compte Twitch lié : <b>${esc(u.twitch)}</b></span></p>`
+      : ACC.twitch ? `<div class="acc-inline">${twitchBtn('Lier mon compte Twitch')}<p class="muted small">Pour te connecter aussi avec Twitch et lancer des parties avec ton chat.</p></div>` : '')
+    + '</details>';
   try { $('#p-stats').innerHTML = statsHtml(await aapi('stats/me'), true); }
   catch (e) { $('#p-stats').innerHTML = `<p class="g-msg warn">${esc(accMsg(e))}</p>`; }
 }
@@ -270,7 +302,7 @@ $('#view-ranked').addEventListener('click', async e => {
   if (b.id === 'r-cancel') { stopPoll(); try { await aapi('ranked/leave'); } catch { /* rien */ } pollRanked(false); }
 });
 window.openRanked = openRanked;
-Object.assign(OPENERS, { account: () => openAccount('login'), profile: () => openProfile(), ranked: () => openRanked(),
+Object.assign(OPENERS, { stream: () => openStream(), account: () => openAccount('login'), profile: () => openProfile(), ranked: () => openRanked(),
   board: () => openBoard(), admin: () => openAdmin() });
 
 /* ---------- Classements ---------- */
@@ -362,7 +394,7 @@ function usersTable(users) {
   if (!users.length) return '<p class="muted small">Aucun joueur.</p>';
   return `<div class="table-scroll"><table class="mode-table"><thead><tr><th>Joueur</th><th>E-mail</th><th>Parties</th><th>MMR</th><th>Vu</th><th></th></tr></thead><tbody>${users.map(u =>
     `<tr class="${u.banned ? 'banned' : ''}"><td><button class="link-btn" data-player="${u.id}">${esc(u.name)}</button>${u.admin ? ' <span class="badge">admin</span>' : ''}${u.banned ? ' <span class="badge alt">suspendu</span>' : ''}</td>`
-    + `<td class="small">${esc(u.email)}</td><td>${u.games}</td><td>${u.mmr}</td><td class="small muted">${fmtAgo(u.lastSeen)}</td>`
+    + `<td class="small">${String(u.email).startsWith('twitch:') ? 'Twitch' : esc(u.email)}</td><td>${u.games}</td><td>${u.mmr}</td><td class="small muted">${fmtAgo(u.lastSeen)}</td>`
     + `<td class="actions">${u.admin ? '' : `<button class="btn btn-small" data-ban="${u.id}" data-v="${u.banned ? 0 : 1}">${u.banned ? 'Réactiver' : 'Suspendre'}</button>`}`
     + `<button class="btn btn-small" data-reset="${u.id}">Lien mot de passe</button></td></tr>`).join('')}</tbody></table></div>`;
 }
@@ -422,14 +454,89 @@ window.onSoloEnd = G => {
 $('#btn-account').addEventListener('click', () => (ACC.user ? openProfile() : openAccount('login')));
 $('#home-ranked').addEventListener('click', () => openRanked());
 $('#home-board').addEventListener('click', () => openBoard());
+$('#home-stream').addEventListener('click', () => openStream());
+
+/* ---------- Mode streamer ---------- */
+const STREAM = { mode: 'course', level: 'courant', time: 0, hints: true };
+function openStream() {
+  showView('stream');
+  const v = $('#view-stream'), u = ACC.user;
+  const seg = (key, opts) => `<span class="seg" data-skey="${key}">${opts.map(([val, l]) =>
+    `<button type="button" data-v="${val}" aria-pressed="${String(STREAM[key]) === String(val)}">${l}</button>`).join('')}</span>`;
+  let body;
+  if (!ACC.twitch) body = '<div class="card"><p>La connexion Twitch n\'est pas encore activée sur ce serveur.</p></div>';
+  else if (!u || !u.twitch) {
+    body = `<div class="card"><h2 class="card-title">1. Connecte ta chaîne Twitch</h2>`
+      + `<p class="muted small">Ton lien de partie sera à ton nom de chaîne, et tes viewers se connectent eux aussi avec Twitch en un clic.</p>`
+      + twitchBtn(u ? 'Lier mon compte Twitch' : 'Se connecter avec Twitch') + '</div>';
+  } else {
+    const link = `${location.origin}${location.pathname}?live=${encodeURIComponent(u.twitch)}`;
+    body = `<div class="card"><h2 class="card-title">Ta partie</h2>`
+      + `<p class="tw-name">${u.avatar ? `<img src="${esc(u.avatar)}" alt="">` : ''}<span>Chaîne <b>${esc(u.twitch)}</b></span></p>`
+      + `<div class="setting"><span>Format</span>${seg('mode', [['course', 'Course'], ['coop', 'Coop']])}</div>`
+      + `<p class="muted small">${STREAM.mode === 'course' ? 'Course : chaque viewer joue pour lui, le premier qui trouve gagne. Les mots des autres sont cachés.'
+        : 'Coop : tout le chat cherche ensemble, l\'historique est commun et chaque mot affiche son auteur.'}</p>`
+      + `<div class="setting"><span>Mots</span>${seg('level', [['courant', 'Courants'], ['difficile', 'Rares']])}</div>`
+      + `<div class="setting"><span>Limite de temps</span>${seg('time', [[0, 'Aucune'], [3, '3 min'], [5, '5 min'], [10, '10 min']])}</div>`
+      + `<div class="setting"><span>Indices</span>${seg('hints', [[true, 'Oui'], [false, 'Non']])}</div>`
+      + `<button class="btn btn-primary btn-block" data-s="create">Ouvrir la partie</button></div>`
+      + `<div class="card"><h2 class="card-title">Le lien pour ton chat</h2><div class="live-link"><code>${esc(link)}</code><button class="btn btn-small" data-s="copy">Copier</button></div>`
+      + `<p class="muted small">Le lien reste le même à chaque live : tu peux le mettre dans une commande de ton bot (!thermots).</p></div>`;
+  }
+  v.innerHTML = '<h1 class="g-title">Mode streamer</h1>'
+    + '<p class="pitch">Ton chat joue avec toi, sur le site : chacun propose ses mots de son côté et tu vois le classement en direct à l\'écran.</p>'
+    + body
+    + `<div class="card"><h2 class="card-title">Comment ça marche</h2><ol class="stream-steps">`
+    + '<li>Tu ouvres la partie et tu partages le lien dans ton chat.</li>'
+    + '<li>Les viewers l\'ouvrent et se connectent avec Twitch (un clic, pas de mot de passe).</li>'
+    + '<li>Tu lances : jusqu\'à 500 joueurs, le bandeau affiche le top 30 en direct.</li>'
+    + '<li>À la fin, tout le monde voit le classement et sa place. Tu relances un mot quand tu veux.</li></ol></div>';
+}
+$('#view-stream').addEventListener('click', async e => {
+  const sb = e.target.closest('[data-skey] button');
+  if (sb) {
+    const key = sb.parentElement.dataset.skey, val = sb.dataset.v;
+    STREAM[key] = key === 'time' ? Number(val) : key === 'hints' ? val === 'true' : val;
+    return openStream();
+  }
+  const b = e.target.closest('[data-s]'); if (!b) return;
+  const u = ACC.user;
+  if (b.dataset.s === 'copy') return copy(`${location.origin}${location.pathname}?live=${encodeURIComponent(u.twitch)}`);
+  b.disabled = true;
+  try {
+    const r = await aapi('stream/create', { token: myToken(), settings: { ...STREAM } });
+    enterRoom(r.code);
+  } catch (err) { toast(accMsg(err)); b.disabled = false; }
+});
+// Viewer : ?live=chaine → on retrouve la partie du streamer et on la rejoint (compte requis)
+async function joinLive(login) {
+  if (!ACC.user) {
+    ACC.after = () => joinLive(login);
+    return openAccount('login', `Connecte-toi pour jouer avec <b>${esc(login)}</b> : avec Twitch, c'est un clic.`);
+  }
+  try {
+    const r = await aapi('stream/find', { login });
+    const j = await api('join', { name: ACC.user.name, code: r.code });
+    enterRoom(j.code);
+  } catch (e) {
+    goHome();
+    toast(accMsg(e));
+  }
+}
+window.openStream = openStream;
 
 async function hello(tries = 0) {
   try {
     const r = await aapi('hello', { vid: VID });
     if (Array.isArray(r.banned)) BANNED = new Set(r.banned);
     ACC.mail = !!r.mail;
+    ACC.twitch = !!r.twitch;
     if (ACC.token && !r.user) setUser(null, ''); // session expirée
     else setUser(r.user);
+    if (ACC.twitchError) { toast(ACC.twitchError); ACC.twitchError = ''; }
+    if (ACC.twitchWelcome && r.user) { toast(`Connecté avec Twitch : bienvenue ${r.user.name} !`); ACC.twitchWelcome = false; }
+    if (!$('#view-stream').hidden) openStream();
+    if (!$('#view-account').hidden && !ACC.user) openAccount('login');
   } catch {
     // serveur endormi (offre gratuite) : on réessaie le temps qu'il se réveille
     if (tries < 4) setTimeout(() => hello(tries + 1), 15000);
@@ -443,6 +550,16 @@ window.onBrulantReady = () => {
   if (reset) {
     ACC.resetToken = reset;
     openAccount('reset', 'Choisis ton nouveau mot de passe Thermots.');
+    return true;
+  }
+  const live = new URLSearchParams(location.search).get('live');
+  if (live && !tabStore.get('room', '')) {
+    p.finally(() => joinLive(live.slice(0, 30)));
+    return true;
+  }
+  if (ACC.twitchWelcome && !ACC.after) {
+    // retour de Twitch sans live à rejoindre : on montre le profil (ou le mode streamer si on en venait)
+    p.finally(() => { if (ACC.user) (store.get('afterTwitch', '') === 'stream' ? openStream() : openProfile()); store.set('afterTwitch', ''); });
     return true;
   }
   if (ACC.token) {

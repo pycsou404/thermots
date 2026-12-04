@@ -107,7 +107,7 @@ function connect() {
   M.es = es;
   es.addEventListener('state', e => onState(JSON.parse(e.data)));
   es.addEventListener('notice', e => toast(JSON.parse(e.data).text));
-  es.addEventListener('kicked', () => leaveLocal('Tu as quitté le salon.'));
+  es.addEventListener('kicked', e => { let t = ''; try { t = JSON.parse(e.data).text; } catch { /* rien */ } leaveLocal(t || 'Tu as quitté le salon.'); });
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) {
       // le serveur a refusé (salon disparu) ou a redémarré : on vérifie une fois
@@ -168,17 +168,24 @@ function renderLobby() {
   const s = M.S;
   if ($('#view-lobby').hidden) showView('lobby');
   placeChat('#l-chat-slot');
-  $('#l-code').textContent = s.code;
-  $('#l-count').textContent = `(${s.players.length}/8)`;
+  if (s.stream) $('#chat').hidden = true;
+  $('#l-code').textContent = s.stream ? s.stream.name : s.code;
+  $('.lobby-code .section-label').textContent = s.stream ? 'Partie du live' : 'Code du salon';
+  $('#l-copy').textContent = s.stream ? 'Copier le lien pour le chat' : 'Copier le lien d\'invitation';
+  $('#l-count').textContent = s.stream ? `(${s.stream.n})` : `(${s.players.length}/8)`;
+  const more = s.stream && s.stream.n > s.players.length ? `<li class="muted small">et ${s.stream.n - s.players.length} autres…</li>` : '';
   $('#l-players').innerHTML = s.players.map(p =>
     `<li class="${p.connected ? '' : 'offline'}">${pdot(p.pid, p.name)}<b>${esc(p.name)}</b>`
     + `${p.host ? ' <span class="badge">Hôte</span>' : ''}${p.pid === s.me ? ' <span class="badge alt">toi</span>' : ''}`
-    + `${p.connected ? '' : ' <span class="muted small">déconnecté</span>'}</li>`).join('');
+    + `${p.connected ? '' : ' <span class="muted small">déconnecté</span>'}</li>`).join('') + more;
   const host = isHost();
   $('#l-hostonly').textContent = host ? '' : '(choisis par l\'hôte)';
   renderSettings(host);
   $('#l-start').hidden = !host;
-  $('#l-wait').textContent = host
+  $('#l-wait').textContent = s.stream
+    ? (host ? `Donne ce lien à ton chat : ${liveLink(s)} (les viewers se connectent avec Twitch). Lance quand tu veux, ceux qui arrivent après peuvent encore jouer.`
+      : `En attente que ${s.stream.name} lance la partie…`)
+    : host
     ? (s.players.length < 2 ? 'Partage le lien à tes amis… (tu peux aussi lancer seul pour tester)' : '')
     : 'En attente que l\'hôte lance la partie…';
 }
@@ -187,7 +194,7 @@ function renderSettings(host) {
   const dis = host ? '' : 'disabled';
   const seg = (key, opts, cur = st[key]) => `<span class="seg" data-key="${key}">${opts.map(([v, l]) =>
     `<button type="button" data-v="${v}" aria-pressed="${String(cur) === String(v)}" ${dis}>${l}</button>`).join('')}</span>`;
-  const modes = Object.entries(MMODES).map(([k, m]) =>
+  const modes = Object.entries(MMODES).filter(([k]) => !M.S.stream || k === 'course' || k === 'coop').map(([k, m]) =>
     `<button type="button" class="pick mode-pick" data-mode="${k}" aria-pressed="${st.mode === k}" ${dis}>`
     + `<span><b>${m.name}</b><br><small>${m.desc}</small></span></button>`).join('');
   const themes = `<select id="l-theme" class="field" ${dis}><option value="">Aucun thème</option>`
@@ -200,7 +207,7 @@ function renderSettings(host) {
     + (['course', 'coop', 'duel'].includes(mode) ? `<div class="setting"><span>Mot secret</span>${seg('source', [['random', 'Au hasard'], ['daily', `Mot du jour n°${todayNum()}`]])}</div>` : '')
     + (daily ? '' : `<div class="setting"><span>Mots</span>${st.theme ? '<span class="muted small">selon le thème</span>' : seg('level', [['courant', 'Courants'], ['difficile', 'Rares']])}</div>`
       + `<div class="setting"><span>Thème</span>${themes}</div>`)
-    + (mode === 'coop' || PRIVATE_MODES.includes(mode) ? '' : `<div class="setting"><span>Mots des autres</span>${seg('reveal', [[true, 'Visibles'], [false, 'Cachés']])}</div>`)
+    + (mode === 'coop' || PRIVATE_MODES.includes(mode) || M.S.stream ? '' : `<div class="setting"><span>Mots des autres</span>${seg('reveal', [[true, 'Visibles'], [false, 'Cachés']])}</div>`)
     + `<div class="setting"><span>${mode === 'chrono' ? 'Durée' : 'Limite de temps'}</span>${time}</div>`
     + (mode === 'duel' || mode === 'inverse' ? '' : `<div class="setting"><span>Indices</span>${seg('hints', [[true, 'Oui'], [false, 'Non']])}</div>`)
     + (daily ? '<p class="muted small">Le même mot que le Mot du jour en solo : à éviter si vous voulez y jouer chacun de votre côté.</p>' : '');
@@ -226,7 +233,8 @@ async function startRound() {
 }
 $('#l-start').addEventListener('click', async () => { try { await startRound(); } catch (e) { toast(serverMsg(e)); } });
 $('#l-leave').addEventListener('click', leaveRoom);
-$('#l-copy').addEventListener('click', () => copy(`${location.origin}${location.pathname}?salon=${M.code}`));
+const liveLink = s => `${location.origin}${location.pathname}?live=${encodeURIComponent(s.stream.login)}`;
+$('#l-copy').addEventListener('click', () => copy(M.S?.stream ? liveLink(M.S) : `${location.origin}${location.pathname}?salon=${M.code}`));
 
 /* ---------- Partie ---------- */
 function myBest() {
@@ -238,9 +246,11 @@ function renderMGame(fresh) {
   const s = M.S, mode = s.settings.mode, m = MMODES[mode];
   if ($('#view-mgame').hidden) showView('mgame');
   placeChat('#mg-chat-slot');
-  $('#mg-title').textContent = s.ranked ? 'Ranked' : m.name;
+  if (s.stream) $('#chat').hidden = true;
+  $('#mg-title').textContent = s.ranked ? 'Ranked' : s.stream ? `Live de ${s.stream.name}` : m.name;
   const theme = isDaily(s.settings) ? ` · Mot du jour n°${s.settings.day}` : s.settings.theme ? ' · ' + THEMES[s.settings.theme] : '';
   $('#mg-sub').textContent = s.ranked ? `Partie classée à ${s.players.length} · sans indice · mots des autres cachés`
+    : s.stream ? `${m.name} · ${s.stream.n} joueur${s.stream.n > 1 ? 's' : ''} · partie ${s.round}${theme}`
     : `Salon ${s.code} · partie ${s.round}${theme}`;
   renderMCounter();
 
@@ -257,7 +267,7 @@ function renderMGame(fresh) {
     return `<div class="pchip ${p.zone ? 'z-' + p.zone : ''} ${p.pid === s.me ? 'me' : ''} ${p.connected ? '' : 'offline'}">`
       + `${pdot(p.pid, p.name)}<span class="pn">${esc(p.name)}${state}</span>`
       + `<span class="pt">${t}</span><span class="pc">${p.count} coup${p.count > 1 ? 's' : ''} ${rank}${s.ranked && p.tier ? ' · ' + esc(p.tier) : ''}</span></div>`;
-  }).join('');
+  }).join('') + (s.stream && s.stream.n > s.players.length ? `<span class="more">+ ${s.stream.n - s.players.length} joueurs</span>` : '');
 
   // Bandeau : mot donné (défi inversé) ou numéro du mot (contre-la-montre)
   const banner = $('#mg-banner');
@@ -443,16 +453,20 @@ function openMultiEnd() {
     : mode === 'inverse' ? `${r.score}/5` : r.best > -100 ? fmt(r.best, 1) + ' °C' : '–';
   const badge = r => r.forfeit ? ' <span class="badge alt">abandon</span>' : mode === 'chrono' ? '' : r.found ? ` <span class="badge">${mode === 'inverse' ? '5 cibles' : 'trouvé'}</span>` : '';
   const delta = r => e.mmr?.[r.pid] ? ` <span class="delta ${e.mmr[r.pid].delta >= 0 ? 'up' : 'down'}">${e.mmr[r.pid].delta >= 0 ? '+' : ''}${e.mmr[r.pid].delta}</span>` : '';
-  const rows = e.ranking.map((r, i) => `<tr class="${r.pid === s.me ? 'me' : ''}"><td>${mode === 'coop' ? '' : medals[i] || i + 1}</td>`
-    + `<td>${pdot(r.pid, r.name, true)} ${esc(r.name)}${badge(r)}${delta(r)}</td><td>${scoreOf(r)}</td><td>${r.count}</td></tr>`).join('');
+  const row = (r, i) => `<tr class="${r.pid === s.me ? 'me' : ''}"><td>${mode === 'coop' ? '' : medals[i] || i + 1}</td>`
+    + `<td>${pdot(r.pid, r.name, true)} ${esc(r.name)}${badge(r)}${delta(r)}</td><td>${scoreOf(r)}</td><td>${r.count}</td></tr>`;
+  let rows = e.ranking.map(row).join('');
+  const total = e.n || e.ranking.length;
+  if (s.myPlace && !e.ranking.some(r => r.pid === s.me)) rows += `<tr><td colspan="4" class="muted center">…</td></tr>` + row(s.myPlace[1], s.myPlace[0] - 1);
   const fun = e.funniest ? `<p class="fun">Mot le plus à côté de la plaque : <b>« ${esc(e.funniest.word)} »</b> par ${esc(e.funniest.by)} (${fmt(e.funniest.temp, 1)} °C)</p>` : '';
   const top = e.top.map(([w, t]) => `<li>${esc(w)}<span>${fmt(t)}</span></li>`).join('');
-  const me = e.ranking.findIndex(r => r.pid === s.me);
+  const me = s.myPlace ? s.myPlace[0] - 1 : e.ranking.findIndex(r => r.pid === s.me);
+  const myRow = s.myPlace ? s.myPlace[1] : e.ranking[me];
   const share = mode === 'coop'
-    ? `Thermots · Coopération\nTrouvé à ${e.ranking.length} en ${e.total} coups`
-    : `Thermots · ${MMODES[mode].name}\n${me === 0 ? 'Victoire' : `${me + 1}e sur ${e.ranking.length}`} · `
-      + (mode === 'chrono' ? `${e.ranking[me]?.score ?? 0} mots trouvés` : mode === 'inverse' ? `${e.ranking[me]?.score ?? 0}/5 cibles`
-        : `meilleure température ${fmt(e.ranking[me]?.best ?? 0, 1)} °C`);
+    ? `Thermots · Coopération${s.stream ? ` · live de ${s.stream.name}` : ''}\nTrouvé à ${total} en ${e.total} coups`
+    : `Thermots · ${MMODES[mode].name}${s.stream ? ` · live de ${s.stream.name}` : ''}\n${me === 0 ? 'Victoire' : `${me + 1}e sur ${total}`} · `
+      + (mode === 'chrono' ? `${myRow?.score ?? 0} mots trouvés` : mode === 'inverse' ? `${myRow?.score ?? 0}/5 cibles`
+        : `meilleure température ${fmt(myRow?.best ?? 0, 1)} °C`);
   const host = isHost();
   const mm = e.mmr?.[s.me];
   const sgn = v => (v >= 0 ? '+' : '') + v;
@@ -464,12 +478,13 @@ function openMultiEnd() {
     + (partsTxt ? `<span class="mmr-parts">${partsTxt} · chances de victoire estimées ${mm.expected} %</span>` : '') + '</div>' : '';
   const actions = s.ranked
     ? '<button class="btn btn-primary" data-e="requeue">Rejouer en ranked</button><button class="btn" data-e="home">Accueil</button>'
-    : (host ? '<button class="btn btn-primary" data-e="again">Nouveau mot</button><button class="btn" data-e="lobby">Retour au salon</button>' : '<p class="muted small">L\'hôte peut relancer une partie.</p>');
+    : (host ? '<button class="btn btn-primary" data-e="again">Nouveau mot</button><button class="btn" data-e="lobby">Retour au salon</button>'
+      : `<p class="muted small">${s.stream ? `${esc(s.stream.name)} peut relancer une partie : reste là !` : 'L\'hôte peut relancer une partie.'}</p>`);
   const secretLabel = mode === 'chrono' ? 'Les mots de la série étaient' : mode === 'inverse' ? 'Le mot donné était' : 'Le mot secret était';
   openDialog(`<h2>${esc(e.title)}</h2><p class="muted">${secretLabel}</p><div class="end-word${mode === 'chrono' ? ' small-words' : ''}">${esc(e.secret)}</div>`
     + mmrLine
     + `<div class="statrow"><div class="stat"><b>${e.total}</b><span>mots proposés</span></div><div class="stat"><b>${fmtTime(e.duration * 1000)}</b><span>durée</span></div></div>`
-    + `<h3>${mode === 'coop' ? 'L\'équipe' : 'Classement'}</h3><table class="mode-table rank-table"><thead><tr><th></th><th>Joueur</th><th>${scoreCol}</th><th>Coups</th></tr></thead><tbody>${rows}</tbody></table>`
+    + `<h3>${mode === 'coop' ? 'L\'équipe' : 'Classement'}${total > e.ranking.length ? ` <span class="muted small">(${total} joueurs)</span>` : ''}</h3><table class="mode-table rank-table"><thead><tr><th></th><th>Joueur</th><th>${scoreCol}</th><th>Coups</th></tr></thead><tbody>${rows}</tbody></table>`
     + fun
     + (mode === 'chrono' ? '' : `<h3>Progression de chacun</h3>${multiCurve(e, e.ranking)}`)
     + (e.top.length ? `<h3>Les 10 mots les plus proches</h3><ul class="top-list">${top}</ul>` : '')
@@ -491,7 +506,8 @@ function openMultiEnd() {
 // Bouton « Retour » dans un salon : quitter (avec confirmation)
 window.backFromRoom = () => {
   const ranked = M.S?.ranked && M.S.phase === 'playing';
-  if (confirm(ranked ? 'Quitter la partie classée ? Elle compte comme une défaite.' : 'Quitter le salon ?')) leaveRoom();
+  const endLive = M.S?.stream && isHost();
+  if (confirm(ranked ? 'Quitter la partie classée ? Elle compte comme une défaite.' : endLive ? 'Terminer la partie du live pour tout le monde ?' : 'Quitter le salon ?')) leaveRoom();
 };
 OPENERS.mhome = () => openMultiHome();
 

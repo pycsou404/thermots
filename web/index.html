@@ -6,7 +6,7 @@
 <title>Thermots — trouve le mot secret</title>
 <meta name="description" content="Tu tapes un mot, le jeu te dit à quel point tu chauffes. Trouve le mot secret.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23141414'/><rect x='13' y='5' width='6' height='16' fill='%23efebe3'/><circle cx='16' cy='23' r='6' fill='%23e8452c'/></svg>">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <div id="heat" aria-hidden="true"></div>
@@ -56,6 +56,11 @@
         <span class="fb-go" aria-hidden="true">→</span>
       </button>
     </div>
+    <button id="home-stream" class="friends-btn stream-btn">
+      <span class="fb-title">Mode streamer</span>
+      <span class="fb-sub">Joue en live avec ton chat Twitch : jusqu'à 500 viewers dans la même partie</span>
+      <span class="fb-go" aria-hidden="true">→</span>
+    </button>
     <h2 class="section-label">Modes solo</h2>
     <div class="mode-grid" id="mode-grid"></div>
   </section>
@@ -82,6 +87,9 @@
     </div>
     <p id="m-home-msg" class="g-msg warn" role="status"></p>
   </section>
+
+  <!-- Mode streamer -->
+  <section id="view-stream" class="view" hidden></section>
 
   <!-- Multijoueur : salon -->
   <section id="view-lobby" class="view" hidden>
@@ -194,9 +202,9 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="config.js?v=7"></script>
-<script src="game.js?v=7"></script>
-<script src="multi.js?v=7"></script>
-<script src="account.js?v=7"></script>
+<script src="config.js?v=8"></script>
+<script src="game.js?v=8"></script>
+<script src="multi.js?v=8"></script>
+<script src="account.js?v=8"></script>
 </body>
 </html>

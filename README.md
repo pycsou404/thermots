@@ -36,6 +36,10 @@ Puis ouvrir http://localhost:8137. Le serveur sert le jeu et gère les salons mu
   puis Master (1800), Grandmaster (2000), Challenger (2200). Départ à 900 (Silver II), rang affiché après 5 parties de placement.
   MMR : Elo à plusieurs (résultat face à l'attendu selon le MMR des adversaires) + performance (meilleur rang atteint)
   + série de victoires, K plus fort pendant la calibration. Quitter = dernière place et −10.
+- **Connexion avec Twitch** (facultative) : compte créé en un clic, ou Twitch lié à un compte e-mail.
+- **Mode streamer** : le streamer (compte Twitch lié) ouvre une partie Course ou Coop et partage `?live=sa_chaine` ;
+  jusqu'à 500 viewers connectés la rejoignent sur le site. Mots des autres cachés, bandeau du top 30, état diffusé
+  une fois par seconde, classement final avec la place de chacun.
 - **Classements** : de la semaine (MMR gagné depuis lundi) et général.
 - **Tableau de bord admin** (comptes listés dans `ADMIN_EMAILS`) : joueurs, parties, visiteurs, mots les plus durs ou
   proposés, suspension de joueurs, lien de nouveau mot de passe, mots retirés des mots secrets.
@@ -48,7 +52,9 @@ Variables d'environnement du serveur (Render > Environment) :
 | `DATABASE_URL` | adresse de connexion Neon `postgresql://…` |
 | `ADMIN_EMAILS` | e-mail(s) des comptes admin, séparés par des virgules |
 | `SITE_URL` | adresse du jeu, pour les liens envoyés par e-mail |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | envoi des e-mails « mot de passe oublié » (facultatif) |
+| `BREVO_API_KEY`, `MAIL_FROM` | envoi des e-mails « mot de passe oublié » via l'API Brevo (Render gratuit bloque le SMTP) |
+| `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | connexion avec Twitch. URL de redirection de l'appli : `https://<serveur>/api/auth/twitch/callback` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | autre possibilité pour les e-mails, sur un hébergeur qui autorise le SMTP |
 
 ## Multijoueur
 

@@ -12,13 +12,15 @@ import json
 import os
 import queue
 import random
+import secrets
 import sys
 import threading
 import time
 import unicodedata
 from array import array
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import accounts  # noqa: E402
@@ -42,6 +44,11 @@ INVERSE_TARGETS = 5           # défi inversé : 5 mots entre 40 et 60 °C
 RANKED_SIZES = (4, 8)         # ranked : parties à 4 ou 8, chacun pour soi
 RANKED_WAIT = 60              # au-delà (secondes), la partie part avec les joueurs présents (2 minimum)
 RANKED_MINUTES = 10
+STREAM_MAX = 500              # mode streamer : jusqu'à 500 viewers dans la partie
+STREAM_TOP = 30               # mode streamer : joueurs affichés dans le bandeau (+ soi-même)
+STREAM_FLUSH = 1.0            # mode streamer : l'état est diffusé au plus une fois par seconde
+TWITCH_ID = os.environ.get("TWITCH_CLIENT_ID", "").strip()
+TWITCH_SECRET = os.environ.get("TWITCH_CLIENT_SECRET", "").strip()
 
 # ---------------------------------------------------------------- données
 with open(os.path.join(DATA, "words.txt"), encoding="utf-8") as f:
@@ -208,6 +215,7 @@ class Player:
         self.found_at = None
         self.top100 = False
         self.last_guess = 0.0
+        self.best_g = None     # meilleur mot (température max) du joueur
 
     @property
     def connected(self):
@@ -236,11 +244,16 @@ class Room:
         self.round = 0
         self.touched = time.time()
         self.next_pid = 1
+        self.stream = None     # mode streamer : {"login", "name"} de la chaîne Twitch
+        self.dirty = False     # mode streamer : état à diffuser au prochain passage du ticker
+        self.last_flush = 0.0
+        self.end_places = {}   # mode streamer : pid -> (place, ligne du classement)
 
     # -- joueurs
     def add_player(self, token, name, user=None):
         for p in self.players.values():
-            if p.token == token:
+            if p.token == token or (user and p.user_id == user["id"]):
+                p.token = token  # même compte depuis un autre onglet ou appareil : il reprend sa place
                 if user:
                     p.user_id, p.rank = user["id"], user["rank"]["name"]
                     name = user["name"]
@@ -249,8 +262,9 @@ class Room:
                 return p
         if self.ranked:
             raise ApiError("Partie classée : on ne peut pas la rejoindre.")
-        if len(self.players) >= MAX_PLAYERS:
-            raise ApiError("Le salon est complet (8 joueurs).")
+        cap = STREAM_MAX if self.stream else MAX_PLAYERS
+        if len(self.players) >= cap:
+            raise ApiError(f"Le salon est complet ({cap} joueurs).")
         pid = f"p{self.next_pid}"
         self.next_pid += 1
         taken = {p.avatar for p in self.players.values()}
@@ -263,7 +277,8 @@ class Room:
         self.players[pid] = p
         if self.host is None:
             self.host = pid
-        self.system(f"{p.name} a rejoint le salon.")
+        if not self.stream:
+            self.system(f"{p.name} a rejoint le salon.")
         return p
 
     def unique_name(self, name, me):
@@ -279,7 +294,8 @@ class Room:
         self.players.pop(p.pid, None)
         for q in p.queues:
             q.put(("kicked", {}))
-        self.system(f"{p.name} a quitté le salon.")
+        if not self.stream:
+            self.system(f"{p.name} a quitté le salon.")
         if self.ranked:
             if self.phase == "playing":
                 self.forfeits.append(p)
@@ -300,6 +316,8 @@ class Room:
         self.chat = self.chat[-60:]
 
     def notice(self, text, skip=None):
+        if self.stream:
+            return  # des centaines de viewers : pas d'annonces individuelles
         for p in self.players.values():
             if p is skip:
                 continue
@@ -417,7 +435,7 @@ class Room:
     def next_word(self, p):
         """Contre-la-montre : passe au mot suivant de la série."""
         p.wi += 1
-        p.guesses, p.hints, p.top100 = [], [], False
+        p.guesses, p.hints, p.top100, p.best_g = [], [], False, None
         self.sec_for(p)
 
     def skip(self, p):
@@ -438,6 +456,8 @@ class Room:
         g = {"idx": i, "word": WORDS[i], "n": n, "hint": hint, "by": p.name, "pid": p.pid,
              "at": round(time.time() - self.start, 1), **ev}
         history.append(g)
+        if p.best_g is None or g["temp"] > p.best_g["temp"]:
+            p.best_g = g
         return g
 
     def hint(self, p, kind):
@@ -555,6 +575,13 @@ class Room:
             "total": len(real),
             "duration": round(time.time() - self.start),
         }
+        if self.stream:
+            rows = self.end["ranking"]
+            self.end_places = {r["pid"]: (i + 1, r) for i, r in enumerate(rows)}
+            self.end["n"] = len(rows)
+            self.end["ranking"] = rows[:50]
+            keep = {r["pid"] for r in rows[:8]}
+            self.end["curves"] = {k: v for k, v in self.end["curves"].items() if k in keep}
         self.record(ranking, winner, all_guesses)
         if mode == "chrono":
             self.system(f"Les mots étaient : {secret}.")
@@ -624,20 +651,39 @@ class Room:
         db.later(accounts.record_game, kind, mode, word, round(time.time() - self.start, 1), rows, [g["idx"] for g in real])
 
     # -- vue par joueur : chacun ne reçoit que ce qu'il a le droit de voir
-    def view(self, me):
+    def player_row(self, p):
         mode = self.settings["mode"]
-        players = []
-        for p in self.players.values():
-            src = [g for g in self.shared if g["pid"] == p.pid] if mode == "coop" else p.guesses
-            b = max(src, key=lambda g: g["temp"], default=None)
-            players.append({
-                "pid": p.pid, "name": p.name, "avatar": p.avatar, "connected": p.connected,
-                "host": p.pid == self.host, "count": sum(1 for g in src if not g["hint"]) if mode == "coop" else p.count,
-                "best": round(b["temp"], 2) if b else None, "zone": b["zone"] if b else None,
-                "rank": b["rank"] if b else None, "finished": p.finished,
-                "score": len(p.found_words) if mode == "chrono" else p.targets,
-                "account": p.user_id is not None, "tier": p.rank if p.user_id else None,
-            })
+        b = p.best_g
+        return {
+            "pid": p.pid, "name": p.name, "avatar": p.avatar, "connected": p.connected,
+            "host": p.pid == self.host, "count": p.count,
+            "best": round(b["temp"], 2) if b else None, "zone": b["zone"] if b else None,
+            "rank": b["rank"] if b else None, "finished": p.finished,
+            "score": len(p.found_words) if mode == "chrono" else p.targets,
+            "account": p.user_id is not None, "tier": p.rank if p.user_id else None,
+        }
+
+    def shared_view(self):
+        """Ce qui est identique pour tous les joueurs : calculé une fois par diffusion."""
+        rows = [self.player_row(p) for p in self.players.values()]
+        out = {"players": rows, "guesses": None}
+        if self.stream:
+            rows.sort(key=lambda r: (r["pid"] != self.host, -(r["best"] if r["best"] is not None else -999), r["count"]))
+            out["players"] = rows[:STREAM_TOP + 1]
+            out["ids"] = {r["pid"] for r in out["players"]}
+            if self.settings["mode"] == "coop" and len(self.shared) > 200:
+                # historique commun énorme : les 150 plus chauds et les 50 derniers, dans l'ordre
+                hot = sorted(self.shared, key=lambda g: -g["temp"])[:150]
+                keep = {id(g) for g in hot} | {id(g) for g in self.shared[-50:]}
+                out["guesses"] = [g for g in self.shared if id(g) in keep]
+        return out
+
+    def view(self, me, shared=None):
+        shared = shared or self.shared_view()
+        mode = self.settings["mode"]
+        players = shared["players"]
+        if self.stream and me.pid not in shared["ids"]:
+            players = players + [self.player_row(me)]
         coop = mode == "coop"
         hints_used = self.shared_hints if coop else me.hints
         revealed = {}
@@ -651,8 +697,10 @@ class Room:
         return {
             "code": self.code, "me": me.pid, "host": self.host, "phase": self.phase, "round": self.round,
             "ranked": self.ranked,
+            "stream": {**self.stream, "n": len(self.players)} if self.stream else None,
+            "myPlace": self.end_places.get(me.pid) if self.stream and self.end else None,
             "settings": self.settings, "players": players,
-            "guesses": self.shared if coop else (
+            "guesses": (shared["guesses"] or self.shared) if coop else (
                 sorted((g for p in self.players.values() for g in p.guesses), key=lambda g: g["at"])
                 if self.settings["reveal"] and not private else me.guesses),
             "given": self.sec.word if mode == "inverse" and self.sec and self.phase != "lobby" else None,
@@ -661,17 +709,41 @@ class Room:
             "hints": len(hints_used), "revealed": revealed,
             "endsIn": int((self.deadline - time.time()) * 1000) if self.deadline and self.phase == "playing" else None,
             "elapsed": int((time.time() - self.start) * 1000) if self.phase == "playing" else None,
-            "chat": self.chat[-40:],
+            "chat": [] if self.stream else self.chat[-40:],
             "end": self.end,
         }
 
-    def broadcast(self):
+    def broadcast(self, now=False):
         self.touched = time.time()
+        if self.stream and not now and time.time() - self.last_flush < STREAM_FLUSH:
+            self.dirty = True  # le ticker diffusera dans moins d'une seconde
+            return
+        self.flush()
+
+    def flush(self):
+        self.dirty, self.last_flush = False, time.time()
+        shared = self.shared_view()
         for p in self.players.values():
             if p.queues:
-                v = self.view(p)
+                v = self.view(p, shared)
                 for q in p.queues:
                     q.put(("state", v))
+
+    def send_to(self, p):
+        """État envoyé tout de suite à un seul joueur (mode streamer : retour immédiat après son mot)."""
+        if p.queues:
+            v = self.view(p)
+            for q in p.queues:
+                q.put(("state", v))
+
+    def close(self, text):
+        for p in self.players.values():
+            for q in p.queues:
+                q.put(("kicked", {"text": text}))
+        self.players = {}
+        ROOMS.pop(self.code, None)
+        if self.stream and STREAMS.get(self.stream["login"].lower()) == self.code:
+            STREAMS.pop(self.stream["login"].lower(), None)
 
 
 def new_code():
@@ -691,7 +763,7 @@ def get_room(code):
 
 def clean_settings(room, s):
     cur = dict(room.settings)
-    if s.get("mode") in MODES:
+    if s.get("mode") in (("course", "coop") if room.stream else MODES):
         cur["mode"] = s["mode"]
     if s.get("level") in ("courant", "difficile"):
         cur["level"] = s["level"]
@@ -786,6 +858,38 @@ def start_ranked(group):
         MATCHED[e["uid"]] = (room.code, time.time())
 
 
+# ---- mode streamer : une partie par chaîne Twitch, rejointe avec ?live=chaine
+STREAMS = {}   # login Twitch (minuscules) -> code du salon
+
+
+def stream_room(login):
+    code = STREAMS.get(str(login or "").strip().lower().lstrip("@"))
+    room = ROOMS.get(code) if code else None
+    return room if room and room.stream else None
+
+
+def stream_create(user, token, settings):
+    login = user.get("twitch")
+    if not login:
+        raise ApiError("Lie ton compte Twitch pour lancer une partie avec ton chat.")
+    old = stream_room(login)
+    if old:
+        host = old.players.get(old.host)
+        if host and host.user_id == user["id"]:
+            if host.token != token:
+                host.token = token  # même streamer, autre onglet : il reprend sa partie
+            return {"code": old.code}
+        old.close("Le streamer a lancé une nouvelle partie.")
+    room = Room(new_code())
+    room.stream = {"login": login, "name": user["name"]}
+    room.settings = clean_settings(room, {**settings, "reveal": False})
+    room.settings["reveal"] = False
+    ROOMS[room.code] = room
+    STREAMS[login.lower()] = room.code
+    room.add_player(token, user["name"], user)
+    return {"code": room.code}
+
+
 def live_counts():
     with LOCK:
         rooms = [r for r in ROOMS.values() if r.players]
@@ -793,6 +897,7 @@ def live_counts():
             "rooms": len(rooms), "playing": sum(1 for r in rooms if r.phase == "playing"),
             "ranked": sum(1 for r in rooms if r.ranked and r.phase == "playing"),
             "online": sum(1 for r in rooms for p in r.players.values() if p.connected),
+            "streams": sum(1 for r in rooms if r.stream),
             "queue": {str(k): len(v) for k, v in QUEUE.items()},
         }
 
@@ -809,7 +914,15 @@ def api_account(path, body, ip, site):
     user = accounts.user_from_token(str(body.get("auth", ""))[:100])
     if path == "/api/hello":
         accounts.visit(body.get("vid"))
-        return {"user": user, "banned": sorted(banned_words()), "mail": accounts.mail_configured()}
+        return {"user": user, "banned": sorted(banned_words()), "mail": accounts.mail_configured(), "twitch": bool(TWITCH_ID)}
+    if path == "/api/auth/twitch/url":
+        return {"url": twitch_url(user, str(body.get("back", ""))[:500])}
+    if path == "/api/stream/find":
+        with LOCK:
+            room = stream_room(body.get("login"))
+            if not room:
+                raise ApiError(f"{str(body.get('login', ''))[:30]} n'a pas de partie Thermots en cours.")
+            return {"code": room.code, "name": room.stream["name"], "phase": room.phase}
     if path == "/api/auth/register":
         token, u = accounts.register(body.get("email"), body.get("name"), body.get("password"), ip)
         return {"auth": token, "user": u}
@@ -854,6 +967,12 @@ def api_account(path, body, ip, site):
         return {}
     if path == "/api/stats/me":
         return accounts.player_stats(user["id"], WORDS)
+    if path == "/api/stream/create":
+        token = str(body.get("token", ""))[:64]
+        if len(token) < 16:
+            raise ApiError("Jeton invalide.")
+        with LOCK:
+            return stream_create(user, token, body.get("settings") or {})
     if path.startswith("/api/ranked/"):
         with LOCK:
             if path == "/api/ranked/join":
@@ -886,8 +1005,64 @@ def api_account(path, body, ip, site):
     raise ApiError("Route inconnue.")
 
 
-ACCOUNT_ROUTES = ("/api/hello", "/api/auth/", "/api/leaderboard", "/api/stats/", "/api/solo", "/api/ranked/", "/api/admin/")
-SITE = ""  # adresse du site pour les liens envoyés par e-mail (voir main)
+ACCOUNT_ROUTES = ("/api/hello", "/api/auth/", "/api/leaderboard", "/api/stats/", "/api/solo", "/api/ranked/", "/api/admin/",
+                  "/api/stream/")
+SITE = ""    # adresse du site pour les liens envoyés par e-mail (voir main)
+PUBLIC = ""  # adresse de ce serveur (retour de la connexion Twitch)
+
+# ---- connexion avec Twitch (OAuth « authorization code »)
+OAUTH = {}   # state -> {"uid", "back", "at"}
+
+
+def _origin(url):
+    u = urlparse(url)
+    return f"{u.scheme}://{u.netloc}".lower()
+
+
+def safe_back(back):
+    """Le jeton de session n'est renvoyé qu'au site du jeu ou à ce serveur, jamais ailleurs."""
+    ok = {_origin(x) for x in (SITE, PUBLIC) if x}
+    back = back.split("#")[0]
+    return back if back.startswith(("http://", "https://")) and _origin(back) in ok else (SITE or PUBLIC)
+
+
+def twitch_url(user, back):
+    if not TWITCH_ID:
+        raise ApiError("La connexion Twitch n'est pas encore activée sur ce serveur.")
+    now = time.time()
+    for k, v in list(OAUTH.items()):
+        if now - v["at"] > 600:
+            OAUTH.pop(k, None)
+    state = secrets.token_urlsafe(24)
+    OAUTH[state] = {"uid": user["id"] if user else None, "back": safe_back(back), "at": now}
+    return "https://id.twitch.tv/oauth2/authorize?" + urlencode({
+        "client_id": TWITCH_ID, "redirect_uri": PUBLIC + "/api/auth/twitch/callback",
+        "response_type": "code", "scope": "", "state": state})
+
+
+def twitch_callback(qs):
+    """Renvoie l'adresse où rediriger le navigateur, avec le jeton (ou l'erreur) après le #."""
+    st = OAUTH.pop(qs.get("state", [""])[0], None)
+    if not st or time.time() - st["at"] > 600:
+        return (SITE or PUBLIC) + "#twitch_error=" + quote("Lien de connexion expiré : réessaie.")
+    back = st["back"]
+    if "code" not in qs:
+        return back + "#twitch_error=" + quote("Connexion Twitch annulée.")
+    try:
+        data = urlencode({"client_id": TWITCH_ID, "client_secret": TWITCH_SECRET, "code": qs["code"][0],
+                          "grant_type": "authorization_code", "redirect_uri": PUBLIC + "/api/auth/twitch/callback"}).encode()
+        with urlopen(Request("https://id.twitch.tv/oauth2/token", data=data, method="POST"), timeout=15) as r:
+            access = json.load(r)["access_token"]
+        req = Request("https://api.twitch.tv/helix/users", headers={"Authorization": f"Bearer {access}", "Client-Id": TWITCH_ID})
+        with urlopen(req, timeout=15) as r:
+            info = json.load(r)["data"][0]
+        token, _ = accounts.twitch_account(info, st["uid"])
+        return back + "#twitch=" + quote(token)
+    except accounts.AuthError as e:
+        return back + "#twitch_error=" + quote(str(e))
+    except Exception as e:
+        sys.stderr.write(f"[twitch] {e!r}\n")
+        return back + "#twitch_error=" + quote("Twitch n'a pas répondu : réessaie dans un instant.")
 
 
 def api(path, body, user=None):
@@ -901,6 +1076,8 @@ def api(path, body, user=None):
         return {"code": room.code, "pid": p.pid}
     room = get_room(body.get("code"))
     if path == "/api/join":
+        if room.stream and not user and not any(q.token == token for q in room.players.values()):
+            raise ApiError(f"Connecte-toi (Twitch ou e-mail) pour jouer avec {room.stream['name']}.")
         p = room.add_player(token, str(body.get("name", "")), user)
         room.broadcast()
         return {"code": room.code, "pid": p.pid}
@@ -932,18 +1109,25 @@ def api(path, body, user=None):
     elif path == "/api/hint":
         res = room.hint(p, str(body.get("kind", "")))
     elif path == "/api/chat":
+        if room.stream:
+            raise ApiError("Pas de chat ici : utilise celui de Twitch.")
         text = " ".join(str(body.get("text", "")).split())[:200]
         if text:
             room.chat.append({"pid": p.pid, "name": p.name, "avatar": p.avatar, "text": text, "at": time.time()})
             room.chat = room.chat[-60:]
     elif path == "/api/leave":
+        if room.stream and p.pid == room.host:
+            room.close(f"{room.stream['name']} a terminé le live.")
+            return {}
         room.remove_player(p)
         if not room.players:
             ROOMS.pop(room.code, None)
             return {}
     else:
         raise ApiError("Route inconnue.")
-    room.broadcast()
+    if room.stream and path in ("/api/guess", "/api/hint", "/api/skip"):
+        room.send_to(p)  # retour immédiat pour celui qui joue, les autres suivent au prochain passage
+    room.broadcast(now=path in ("/api/settings", "/api/start", "/api/lobby"))
     return res
 
 
@@ -1006,6 +1190,11 @@ class Handler(SimpleHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/api/ping":
             return self.send_json(200, {"ok": True})
+        if u.path == "/api/auth/twitch/callback":
+            self.send_response(302)
+            self.send_header("Location", twitch_callback(parse_qs(u.query)))
+            self.send_header("Referrer-Policy", "no-referrer")
+            return self.end_headers()
         if u.path != "/api/events":
             return super().do_GET()
         qs = parse_qs(u.query)
@@ -1015,6 +1204,8 @@ class Handler(SimpleHTTPRequestHandler):
                 p = room.by_token(qs.get("token", [""])[0])
                 q = queue.Queue()
                 p.queues.append(q)
+                if room.stream:
+                    room.send_to(p)
                 room.broadcast()
         except ApiError as e:
             return self.send_json(404, {"error": str(e)})
@@ -1057,9 +1248,14 @@ def ticker():
             for code, room in list(ROOMS.items()):
                 if room.phase == "playing" and room.deadline and now >= room.deadline:
                     room.finish(timeout=True)
-                    room.broadcast()
+                    room.broadcast(now=True)
+                elif room.dirty:
+                    room.flush()
                 elif now - room.touched > ROOM_TTL and not any(p.connected for p in room.players.values()):
-                    del ROOMS[code]
+                    if room.stream:
+                        room.close("Partie fermée.")
+                    else:
+                        del ROOMS[code]
 
 
 def main():
@@ -1068,8 +1264,9 @@ def main():
     port = int(args[0]) if args else int(os.environ.get("PORT", 8137))
     # En local, seul ce PC y accède par défaut ; --lan ouvre le serveur au réseau local.
     host = "0.0.0.0" if ("--lan" in sys.argv or "PORT" in os.environ) else "127.0.0.1"
-    global SITE
-    SITE = os.environ.get("SITE_URL") or f"http://localhost:{port}"
+    global SITE, PUBLIC
+    SITE = (os.environ.get("SITE_URL") or f"http://localhost:{port}").rstrip("/")
+    PUBLIC = (os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or f"http://localhost:{port}").rstrip("/")
     db.init()
     threading.Thread(target=ticker, daemon=True).start()
     srv = ThreadingHTTPServer((host, port), Handler)

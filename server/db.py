@@ -186,6 +186,14 @@ def _worker():
 def init():
     for s in SCHEMA:
         run(s)
+    # colonnes ajoutées après coup (comptes Twitch) : sans effet si elles existent déjà
+    for col in ("twitch_id", "twitch_login", "avatar"):
+        try:
+            run(f"ALTER TABLE users ADD COLUMN {'IF NOT EXISTS ' if PG else ''}{col} TEXT")
+        except Exception as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+    run("CREATE UNIQUE INDEX IF NOT EXISTS users_twitch ON users (twitch_id)")
     threading.Thread(target=_worker, daemon=True).start()
     where = "PostgreSQL" if PG else "SQLite (local)"
     print(f"Base de données : {where}", flush=True)
