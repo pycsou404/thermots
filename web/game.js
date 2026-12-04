@@ -42,20 +42,23 @@ let VEC = null, SCALE = null, DIM = 0;
 async function fetchBuffer(url, onProgress) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(url);
+  // Content-Length peut être la taille compressée (GitHub Pages) : on ne s'en sert que pour la progression
   const total = Number(r.headers.get('Content-Length')) || 0;
   if (!r.body || !total) return r.arrayBuffer();
-  const out = new Uint8Array(total);
   const reader = r.body.getReader();
+  const chunks = [];
   let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (got + value.length > total) return (await new Response(out.slice(0, got)).arrayBuffer()); // taille annoncée fausse (compression)
-    out.set(value, got);
+    chunks.push(value);
     got += value.length;
-    onProgress && onProgress(got / total);
+    onProgress && onProgress(Math.min(got / total, 0.99));
   }
-  return got === total ? out.buffer : out.slice(0, got).buffer;
+  const out = new Uint8Array(got);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out.buffer;
 }
 
 async function loadData() {
