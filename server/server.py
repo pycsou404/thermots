@@ -30,7 +30,11 @@ ROOM_TTL = 3 * 3600          # salon supprimé après 3 h sans activité
 GUESS_INTERVAL = 0.5         # 2 propositions par seconde max (GDD §8)
 COMMON_LIMIT = 30000
 AVATARS = list("🦊🐻🐼🦉🐸🐯🐙🦁🐧🐨🦄🐵🐲🐺🦝🐰")
-MODES = {"course", "coop", "duel"}
+MODES = {"course", "coop", "duel", "chrono", "inverse"}
+MODE_NAMES = {"course": "Course", "coop": "Coopération", "duel": "10 mots duel",
+              "chrono": "Contre-la-montre", "inverse": "Défi inversé"}
+CHRONO_DEFAULT = 3            # minutes, si l'hôte n'a pas fixé de limite
+INVERSE_TARGETS = 5           # défi inversé : 5 mots entre 40 et 60 °C
 
 # ---------------------------------------------------------------- données
 with open(os.path.join(DATA, "words.txt"), encoding="utf-8") as f:
@@ -50,6 +54,35 @@ with open(os.path.join(DATA, "secrets.json"), encoding="utf-8") as f:
     _data = json.load(f)
 SECRETS = [{**m, "i": m["i"] ^ KEY} for m in _data["secrets"]]
 THEMES = {t["k"] for t in _data.get("themes", [])}
+
+
+def mulberry32(a):
+    """Même générateur que game.js : le Mot du jour est identique en solo et en multi."""
+    a &= 0xFFFFFFFF
+
+    def rnd():
+        nonlocal a
+        a = (a + 0x6D2B79F5) & 0xFFFFFFFF
+        t = (a ^ (a >> 15)) * (1 | a) & 0xFFFFFFFF
+        t = ((t + ((t ^ (t >> 7)) * (61 | t) & 0xFFFFFFFF)) & 0xFFFFFFFF) ^ t
+        return ((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296
+    return rnd
+
+
+def _daily_order():
+    a = [m for m in SECRETS if "main" in m["t"]]
+    rnd = mulberry32(20261101)
+    for i in range(len(a) - 1, 0, -1):
+        j = int(rnd() * (i + 1))
+        a[i], a[j] = a[j], a[i]
+    return a
+
+
+DAILY_ORDER = _daily_order()
+
+
+def daily_meta(n):
+    return DAILY_ORDER[(max(1, n) - 1) % len(DAILY_ORDER)]
 
 # Vecteurs compressés (voir tools/build.py) : uint32 N, uint32 D, float32[N] échelles, int8[N×D]
 with open(os.path.join(DATA, "vectors.bin"), "rb") as f:
@@ -121,6 +154,11 @@ def common_prefix(a, b):
     return n
 
 
+def too_close(secret_word, w):
+    """Même racine que le mot secret (défi inversé : « maisonnette » pour « maison »)."""
+    return w != secret_word and common_prefix(fold(w), fold(secret_word)) >= min(5, len(secret_word))
+
+
 # ---------------------------------------------------------------- salons
 LOCK = threading.RLock()
 ROOMS = {}
@@ -137,8 +175,11 @@ class Player:
         self.reset()
 
     def reset(self):
-        self.guesses = []      # course / duel : historique perso
+        self.guesses = []      # historique perso (contre-la-montre : mot en cours seulement)
         self.count = 0
+        self.wi = 0            # contre-la-montre : numéro du mot en cours dans la série
+        self.found_words = []  # contre-la-montre : mots trouvés
+        self.targets = 0       # défi inversé : mots entre 40 et 60 °C
         self.hints = []
         self.finished = False
         self.found_at = None
@@ -155,7 +196,9 @@ class Room:
         self.code = code
         self.players = {}
         self.host = None
-        self.settings = {"mode": "course", "level": "courant", "theme": "", "time": 0, "hints": True, "reveal": True}
+        self.settings = {"mode": "course", "level": "courant", "theme": "", "time": 0, "hints": True, "reveal": True,
+                         "source": "random", "day": 1}
+        self.chain = []        # contre-la-montre : la même série de mots pour tous
         self.phase = "lobby"
         self.sec = None
         self.shared = []       # coop : historique commun
@@ -227,24 +270,40 @@ class Room:
                 q.put(("notice", {"text": text}))
 
     # -- partie
-    def start_game(self):
+    def pick_meta(self):
         s = self.settings
         tag = "theme:" + s["theme"] if s["theme"] else s["level"]
         pool = [m for m in SECRETS if tag in m["t"]] or [m for m in SECRETS if "courant" in m["t"]]
         fresh = [m for m in pool if m["i"] not in self.used] or pool
         meta = random.choice(fresh)
         self.used.add(meta["i"])
-        self.sec = Secret(meta)
+        return meta
+
+    def daily(self):
+        return self.settings["source"] == "daily" and self.settings["mode"] in ("course", "coop", "duel")
+
+    def sec_for(self, p):
+        if self.settings["mode"] != "chrono":
+            return self.sec
+        while len(self.chain) <= p.wi:
+            self.chain.append(Secret(self.pick_meta()))
+        return self.chain[p.wi]
+
+    def start_game(self):
+        s = self.settings
+        self.sec = Secret(daily_meta(s["day"]) if self.daily() else self.pick_meta())
+        self.chain = [self.sec]
         for p in self.players.values():
             p.reset()
         self.shared, self.shared_hints = [], []
         self.phase = "playing"
         self.round += 1
         self.start = time.time()
-        self.deadline = self.start + s["time"] * 60 if s["time"] else 0
+        minutes = s["time"] or (CHRONO_DEFAULT if s["mode"] == "chrono" else 0)
+        self.deadline = self.start + minutes * 60 if minutes else 0
         self.end = None
-        names = {"course": "Course", "coop": "Coopération", "duel": "10 mots duel"}
-        self.system(f"Partie lancée : {names[s['mode']]}.")
+        extra = f" (Mot du jour n°{s['day']})" if self.daily() else ""
+        self.system(f"Partie lancée : {MODE_NAMES[s['mode']]}{extra}.")
 
     def guess(self, p, raw):
         if self.phase != "playing":
@@ -266,11 +325,36 @@ class Room:
             if g["idx"] == i:
                 who = f" par {g['by']}" if mode == "coop" else ""
                 return {"dup": True, "idx": i, "msg": f"« {g['word']} » déjà proposé{who}."}
+        if mode == "inverse":
+            if i == self.sec.idx:
+                return {"unknown": True, "msg": "C'est le mot donné lui-même : interdit ici !"}
+            if too_close(self.sec.word, WORDS[i]):
+                return {"unknown": True, "msg": f"« {WORDS[i]} » a la même racine que le mot donné : refusé."}
         p.last_guess = now
         g = self.add_guess(p, i, hint=False)
-        if mode == "coop":
-            # le compteur de coop est partagé : n = position dans l'historique commun
-            pass
+        resp = {"guess": g}
+        if i != WIDX.get(w):
+            resp["msg"] = f"Compris comme « {WORDS[i]} »."
+        if mode == "inverse":
+            if 40 <= g["temp"] <= 60:
+                g["target"] = True
+                p.targets += 1
+                resp["target"] = p.targets
+                if p.targets >= INVERSE_TARGETS:
+                    p.finished, p.found_at = True, now
+                    self.finish(winner=p)
+                elif p.targets == INVERSE_TARGETS - 1:
+                    self.notice(f"{p.name} n'a plus qu'une cible à trouver !", skip=p)
+            return resp
+        if mode == "chrono":
+            if g["zone"] == "trouve":
+                p.found_words.append(g["word"])
+                self.notice(f"{p.name} a trouvé son {len(p.found_words)}{'er' if len(p.found_words) == 1 else 'e'} mot !", skip=p)
+                self.next_word(p)
+                resp["next"] = len(p.found_words)
+            elif g["rank"] and g["rank"] < 100:
+                p.top100 = True
+            return resp
         if g["zone"] == "trouve":
             p.finished, p.found_at = True, now
             if mode == "duel":
@@ -286,14 +370,23 @@ class Room:
                 p.finished = True
                 self.notice(f"{p.name} a joué ses 10 coups.", skip=p)
                 self.check_end()
-        resp = {"guess": g}
-        if i != WIDX.get(w):
-            resp["msg"] = f"Compris comme « {WORDS[i]} »."
         return resp
+
+    def next_word(self, p):
+        """Contre-la-montre : passe au mot suivant de la série."""
+        p.wi += 1
+        p.guesses, p.hints, p.top100 = [], [], False
+        self.sec_for(p)
+
+    def skip(self, p):
+        if self.phase != "playing" or self.settings["mode"] != "chrono" or p.finished:
+            raise ApiError("Impossible de passer ici.")
+        self.next_word(p)
+        return {"skipped": True}
 
     def add_guess(self, p, i, hint):
         mode = self.settings["mode"]
-        ev = self.sec.evaluate(i)
+        ev = self.sec_for(p).evaluate(i)
         if not hint:
             p.count += 1
         history = self.shared if mode == "coop" else p.guesses
@@ -306,17 +399,18 @@ class Room:
         return g
 
     def hint(self, p, kind):
-        if self.phase != "playing" or not self.settings["hints"] or self.settings["mode"] == "duel":
+        if self.phase != "playing" or not self.settings["hints"] or self.settings["mode"] in ("duel", "inverse"):
             raise ApiError("Indices désactivés.")
+        sec = self.sec_for(p)
         coop = self.settings["mode"] == "coop"
         used = self.shared_hints if coop else p.hints
         if kind == "voisin":
             history = self.shared if coop else p.guesses
             guessed = {g["idx"] for g in history}
-            sw = fold(self.sec.word)
+            sw = fold(sec.word)
             def ok(i):
                 return i not in guessed and i < COMMON_LIMIT and common_prefix(fold(WORDS[i]), sw) < min(5, len(sw))
-            cands = [i for i in self.sec.order[15:100] if ok(i)] or [i for i in self.sec.order[:100] if i not in guessed]
+            cands = [i for i in sec.order[15:100] if ok(i)] or [i for i in sec.order[:100] if i not in guessed]
             if not cands:
                 raise ApiError("Plus de voisins à révéler.")
             used.append("voisin")
@@ -349,7 +443,13 @@ class Room:
             hist = [g for g in (self.shared if mode == "coop" else p.guesses) if mode != "coop" or g["pid"] == p.pid]
             return max((g["temp"] for g in hist), default=-100.0)
 
-        if mode == "course":
+        if mode == "chrono":
+            ranking = sorted(ps, key=lambda p: (-len(p.found_words), p.count))
+            if ranking and ranking[0].found_words:
+                winner = ranking[0]
+        elif mode == "inverse":
+            ranking = sorted(ps, key=lambda p: (p is not winner, -p.targets, p.count))
+        elif mode == "course":
             ranking = sorted(ps, key=lambda p: (p is not winner, -best(p), p.count))
         elif mode == "duel":
             ranking = sorted(ps, key=lambda p: (p.found_at is None, -best(p), p.count, p.found_at or 0))
@@ -362,7 +462,17 @@ class Room:
         for p in ps:
             src = self.shared if mode == "coop" else p.guesses
             curves[p.pid] = [round(g["temp"], 2) for g in src if g["pid"] == p.pid and not g["hint"]]
-        if mode == "coop":
+        if mode == "chrono":
+            n = len(winner.found_words) if winner else 0
+            title = f"{winner.name} gagne avec {n} mot{'s' if n > 1 else ''} !" if winner else "Personne n'a trouvé de mot…"
+        elif mode == "inverse":
+            if winner is not None:
+                title = f"{winner.name} a trouvé ses {INVERSE_TARGETS} cibles en premier !"
+            elif ranking and ranking[0].targets:
+                title = f"Temps écoulé : {ranking[0].name} avait {ranking[0].targets} cible{'s' if ranking[0].targets > 1 else ''} !"
+            else:
+                title = "Temps écoulé !"
+        elif mode == "coop":
             won = winner is not None
             title = f"Trouvé ensemble par {winner.name} !" if won else "Temps écoulé…"
         elif winner is not None:
@@ -371,21 +481,32 @@ class Room:
             title = f"{ranking[0].name} remporte le duel !"
         else:
             title = "Temps écoulé !"
+        if mode == "chrono":
+            last = max((p.wi for p in ps), default=0)
+            secret = " · ".join(s.word for s in self.chain[:last + 1])
+            curves = {}
+        else:
+            secret = self.sec.word
         if timeout and mode == "course" and ranking:
             title = f"Temps écoulé : {ranking[0].name} était le plus chaud !"
         self.end = {
             "title": title,
-            "secret": self.sec.word,
+            "secret": secret,
             "winner": winner.pid if winner else (ranking[0].pid if ranking and mode == "duel" else None),
             "ranking": [{"pid": p.pid, "name": p.name, "avatar": p.avatar, "best": round(best(p), 2),
-                         "count": p.count, "found": p.found_at is not None or p is winner} for p in ranking],
+                         "count": p.count, "found": p.found_at is not None or p is winner,
+                         "score": len(p.found_words) if mode == "chrono" else p.targets,
+                         "words": p.found_words} for p in ranking],
             "curves": curves,
             "funniest": {"word": funniest["word"], "by": funniest["by"], "temp": funniest["temp"]} if funniest else None,
-            "top": [[WORDS[i], self.sec.sims[i] / 100] for i in self.sec.order[:10]],
+            "top": [] if mode == "chrono" else [[WORDS[i], self.sec.sims[i] / 100] for i in self.sec.order[:10]],
             "total": len(real),
             "duration": round(time.time() - self.start),
         }
-        self.system(f"Le mot secret était « {self.sec.word} ».")
+        if mode == "chrono":
+            self.system(f"Les mots étaient : {secret}.")
+        elif mode != "inverse":
+            self.system(f"Le mot secret était « {self.sec.word} ».")
 
     # -- vue par joueur : chacun ne reçoit que ce qu'il a le droit de voir
     def view(self, me):
@@ -399,21 +520,26 @@ class Room:
                 "host": p.pid == self.host, "count": sum(1 for g in src if not g["hint"]) if mode == "coop" else p.count,
                 "best": round(b["temp"], 2) if b else None, "zone": b["zone"] if b else None,
                 "rank": b["rank"] if b else None, "finished": p.finished,
+                "score": len(p.found_words) if mode == "chrono" else p.targets,
             })
         coop = mode == "coop"
         hints_used = self.shared_hints if coop else me.hints
         revealed = {}
         if self.sec and self.phase != "lobby":
+            sec = self.sec_for(me)
             if "cat" in hints_used:
-                revealed["cat"] = self.sec.meta.get("p", "nom")
+                revealed["cat"] = sec.meta.get("p", "nom")
             if "lettre" in hints_used:
-                revealed["lettre"] = [self.sec.word[0].upper(), len(self.sec.word)]
+                revealed["lettre"] = [sec.word[0].upper(), len(sec.word)]
+        private = mode in ("chrono", "inverse")  # chacun son mot (chrono) ou les cibles se copieraient (inversé)
         return {
             "code": self.code, "me": me.pid, "host": self.host, "phase": self.phase, "round": self.round,
             "settings": self.settings, "players": players,
             "guesses": self.shared if coop else (
                 sorted((g for p in self.players.values() for g in p.guesses), key=lambda g: g["at"])
-                if self.settings["reveal"] else me.guesses),
+                if self.settings["reveal"] and not private else me.guesses),
+            "given": self.sec.word if mode == "inverse" and self.sec and self.phase != "lobby" else None,
+            "wordNo": me.wi + 1, "found": me.found_words, "targets": me.targets,
             "myCount": me.count, "finished": me.finished,
             "hints": len(hints_used), "revealed": revealed,
             "endsIn": int((self.deadline - time.time()) * 1000) if self.deadline and self.phase == "playing" else None,
@@ -463,6 +589,13 @@ def clean_settings(room, s):
         cur["hints"] = bool(s["hints"])
     if "reveal" in s:
         cur["reveal"] = bool(s["reveal"])
+    if s.get("source") in ("random", "daily"):
+        cur["source"] = s["source"]
+    if "day" in s:
+        try:
+            cur["day"] = max(1, min(100000, int(s["day"])))
+        except (TypeError, ValueError):
+            pass
     return cur
 
 
@@ -504,6 +637,8 @@ def api(path, body):
         room.phase = "lobby"
     elif path == "/api/guess":
         res = room.guess(p, str(body.get("word", ""))[:60])
+    elif path == "/api/skip":
+        res = room.skip(p)
     elif path == "/api/hint":
         res = room.hint(p, str(body.get("kind", "")))
     elif path == "/api/chat":

@@ -354,6 +354,7 @@ main { max-width: 760px; margin: 0 auto; padding: 14px 16px 72px; }
   display: inline-block; background: var(--ink); color: var(--brulant); padding: 8px 20px 6px; border-radius: var(--r);
 }
 .end-word.lost { color: var(--froid); }
+.end-word.small-words { font-size: 1.1rem; line-height: 1.4; }
 :root[data-theme="dark"] .end-word { color: #1b1a19; background: var(--brulant); }
 .statrow { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin: 16px 0; }
 .stat { padding: 10px 12px; border: 1.5px solid var(--line); border-radius: var(--r); background: var(--surface); }

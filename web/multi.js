@@ -10,7 +10,11 @@ const MMODES = {
   course: { name: 'Course', icon: '', desc: 'Même mot pour tous : le premier qui trouve gagne. On voit (ou pas) les mots des autres.' },
   coop:   { name: 'Coopération', icon: '', desc: 'Tout le monde alimente un historique commun pour trouver ensemble.' },
   duel:   { name: '10 mots duel', icon: '', desc: '10 coups chacun : celui qui finit le plus chaud gagne.' },
+  chrono: { name: 'Contre-la-montre', icon: '', desc: 'La même série de mots pour tous : celui qui en trouve le plus avant la fin du temps gagne.' },
+  inverse: { name: 'Défi inversé', icon: '', desc: 'Le mot est donné : le premier à trouver 5 mots entre 40 et 60 °C gagne.' },
 };
+const PRIVATE_MODES = ['chrono', 'inverse']; // chacun ne voit que ses propres mots
+const isDaily = st => st.source === 'daily' && ['course', 'coop', 'duel'].includes(st.mode);
 const PCOLORS = ['#ff6b2c', '#5b8def', '#3fbf7f', '#e5484d', '#b07cff', '#f3cd57', '#2ec4c4', '#ff8fc7'];
 
 // Jeton et salon par onglet : un rechargement retrouve sa partie, un nouvel onglet = un nouveau joueur
@@ -178,19 +182,25 @@ function renderLobby() {
 function renderSettings(host) {
   const st = M.S.settings;
   const dis = host ? '' : 'disabled';
-  const seg = (key, opts) => `<span class="seg" data-key="${key}">${opts.map(([v, l]) =>
-    `<button type="button" data-v="${v}" aria-pressed="${String(st[key]) === String(v)}" ${dis}>${l}</button>`).join('')}</span>`;
+  const seg = (key, opts, cur = st[key]) => `<span class="seg" data-key="${key}">${opts.map(([v, l]) =>
+    `<button type="button" data-v="${v}" aria-pressed="${String(cur) === String(v)}" ${dis}>${l}</button>`).join('')}</span>`;
   const modes = Object.entries(MMODES).map(([k, m]) =>
     `<button type="button" class="pick mode-pick" data-mode="${k}" aria-pressed="${st.mode === k}" ${dis}>`
     + `<span><b>${m.name}</b><br><small>${m.desc}</small></span></button>`).join('');
   const themes = `<select id="l-theme" class="field" ${dis}><option value="">Aucun thème</option>`
     + Object.entries(THEMES).map(([k, l]) => `<option value="${k}" ${st.theme === k ? 'selected' : ''}>${l}</option>`).join('') + '</select>';
+  const mode = st.mode, daily = isDaily(st);
+  const time = mode === 'chrono'
+    ? seg('time', [[3, '3 min'], [5, '5 min'], [10, '10 min']], st.time || 3)
+    : seg('time', [[0, 'Aucune'], [3, '3 min'], [5, '5 min'], [10, '10 min']]);
   $('#l-settings').innerHTML = `<div class="pick-list">${modes}</div>`
-    + `<div class="setting"><span>Mots</span>${st.theme ? '<span class="muted small">selon le thème</span>' : seg('level', [['courant', 'Courants'], ['difficile', 'Rares']])}</div>`
-    + `<div class="setting"><span>Thème</span>${themes}</div>`
-    + (st.mode === 'coop' ? '' : `<div class="setting"><span>Mots des autres</span>${seg('reveal', [[true, 'Visibles'], [false, 'Cachés']])}</div>`)
-    + `<div class="setting"><span>Limite de temps</span>${seg('time', [[0, 'Aucune'], [3, '3 min'], [5, '5 min'], [10, '10 min']])}</div>`
-    + (st.mode === 'duel' ? '' : `<div class="setting"><span>Indices</span>${seg('hints', [[true, 'Oui'], [false, 'Non']])}</div>`);
+    + (['course', 'coop', 'duel'].includes(mode) ? `<div class="setting"><span>Mot secret</span>${seg('source', [['random', 'Au hasard'], ['daily', `Mot du jour n°${todayNum()}`]])}</div>` : '')
+    + (daily ? '' : `<div class="setting"><span>Mots</span>${st.theme ? '<span class="muted small">selon le thème</span>' : seg('level', [['courant', 'Courants'], ['difficile', 'Rares']])}</div>`
+      + `<div class="setting"><span>Thème</span>${themes}</div>`)
+    + (mode === 'coop' || PRIVATE_MODES.includes(mode) ? '' : `<div class="setting"><span>Mots des autres</span>${seg('reveal', [[true, 'Visibles'], [false, 'Cachés']])}</div>`)
+    + `<div class="setting"><span>${mode === 'chrono' ? 'Durée' : 'Limite de temps'}</span>${time}</div>`
+    + (mode === 'duel' || mode === 'inverse' ? '' : `<div class="setting"><span>Indices</span>${seg('hints', [[true, 'Oui'], [false, 'Non']])}</div>`)
+    + (daily ? '<p class="muted small">Le même mot que le Mot du jour en solo : à éviter si vous voulez y jouer chacun de votre côté.</p>' : '');
 }
 $('#l-settings').addEventListener('click', e => {
   if (!isHost()) return;
@@ -199,20 +209,26 @@ $('#l-settings').addEventListener('click', e => {
   const b = e.target.closest('.seg button');
   if (!b) return;
   const key = b.parentElement.dataset.key, v = b.dataset.v;
+  if (key === 'source') return pushSettings({ source: v, day: todayNum() });
   pushSettings({ [key]: key === 'time' ? Number(v) : (key === 'hints' || key === 'reveal') ? v === 'true' : v });
 });
 $('#l-settings').addEventListener('change', e => { if (e.target.id === 'l-theme') pushSettings({ theme: e.target.value }); });
 async function pushSettings(patch) {
   try { await api('settings', { settings: { ...M.S.settings, ...patch } }); } catch (e) { toast(serverMsg(e)); }
 }
-$('#l-start').addEventListener('click', async () => { try { await api('start'); } catch (e) { toast(serverMsg(e)); } });
+async function startRound() {
+  // Mot du jour : on recale le numéro sur la date du jour de l'hôte
+  if (isDaily(M.S.settings) && M.S.settings.day !== todayNum()) await api('settings', { settings: { ...M.S.settings, day: todayNum() } });
+  await api('start');
+}
+$('#l-start').addEventListener('click', async () => { try { await startRound(); } catch (e) { toast(serverMsg(e)); } });
 $('#l-leave').addEventListener('click', leaveRoom);
 $('#l-copy').addEventListener('click', () => copy(`${location.origin}${location.pathname}?salon=${M.code}`));
 
 /* ---------- Partie ---------- */
 function myBest() {
   let b = null;
-  for (const g of M.S.guesses) if ((M.S.settings.mode === 'coop' || g.pid === M.S.me) && (!b || g.temp > b.temp)) b = g;
+  for (const g of M.S.guesses) if ((M.S.settings.mode === 'coop' || g.pid === M.S.me) && !g.hint && (!b || g.temp > b.temp)) b = g;
   return b;
 }
 function renderMGame(fresh) {
@@ -220,20 +236,38 @@ function renderMGame(fresh) {
   if ($('#view-mgame').hidden) showView('mgame');
   placeChat('#mg-chat-slot');
   $('#mg-title').textContent = m.name;
-  const theme = s.settings.theme ? ' · ' + THEMES[s.settings.theme] : '';
+  const theme = isDaily(s.settings) ? ` · Mot du jour n°${s.settings.day}` : s.settings.theme ? ' · ' + THEMES[s.settings.theme] : '';
   $('#mg-sub').textContent = `Salon ${s.code} · partie ${s.round}${theme}`;
   renderMCounter();
 
   // Bandeau des joueurs : température max de chacun
-  const players = s.players.slice().sort((a, b) => (b.best ?? -999) - (a.best ?? -999));
+  const players = s.players.slice().sort(PRIVATE_MODES.includes(mode)
+    ? (a, b) => b.score - a.score || (b.best ?? -999) - (a.best ?? -999)
+    : (a, b) => (b.best ?? -999) - (a.best ?? -999));
   $('#mg-band').innerHTML = players.map(p => {
-    const t = p.best == null ? '–' : fmt(p.best, 1) + '°';
-    const state = p.finished ? (p.zone === 'trouve' ? ' · trouvé' : ' · fini') : '';
+    let t = p.best == null ? '–' : fmt(p.best, 1) + '°';
+    if (mode === 'chrono') t = `${p.score} mot${p.score > 1 ? 's' : ''}`;
+    if (mode === 'inverse') t = `${p.score}/5`;
+    const state = mode === 'chrono' ? '' : p.finished ? (p.zone === 'trouve' || mode === 'inverse' ? ' · trouvé' : ' · fini') : '';
     const rank = p.rank ? `#${p.rank}` : '';
     return `<div class="pchip ${p.zone ? 'z-' + p.zone : ''} ${p.pid === s.me ? 'me' : ''} ${p.connected ? '' : 'offline'}">`
       + `${pdot(p.pid, p.name)}<span class="pn">${esc(p.name)}${state}</span>`
       + `<span class="pt">${t}</span><span class="pc">${p.count} coup${p.count > 1 ? 's' : ''} ${rank}</span></div>`;
   }).join('');
+
+  // Bandeau : mot donné (défi inversé) ou numéro du mot (contre-la-montre)
+  const banner = $('#mg-banner');
+  if (mode === 'inverse' && s.given) {
+    const mine = s.guesses.filter(g => g.target && g.pid === s.me);
+    const slots = Array.from({ length: 5 }, (_, k) => mine[k]
+      ? `<span class="slot ok">${esc(mine[k].word)} · ${fmt(mine[k].temp, 1)}°</span>` : '<span class="slot">?</span>').join('');
+    banner.innerHTML = `<div class="muted">Le mot donné est</div><div class="secret-word">${esc(s.given)}</div><div class="slots">${slots}</div>`;
+    banner.hidden = false;
+  } else if (mode === 'chrono' && s.phase === 'playing') {
+    banner.innerHTML = `<div class="muted">Mot n°${s.wordNo} · ${s.found.length} trouvé${s.found.length > 1 ? 's' : ''}</div>`
+      + (s.found.length ? `<div class="slots">${s.found.map(w => `<span class="slot ok">${esc(w)}</span>`).join('')}</div>` : '');
+    banner.hidden = false;
+  } else banner.hidden = true;
 
   const input = $('#mg-input');
   const blocked = s.phase !== 'playing' || s.finished;
@@ -258,13 +292,14 @@ function renderMGame(fresh) {
 
   // Outils
   const tools = [];
-  if (s.phase === 'playing' && s.settings.hints && mode !== 'duel' && !s.finished) {
+  if (s.phase === 'playing' && s.settings.hints && mode !== 'duel' && mode !== 'inverse' && !s.finished) {
     tools.push('<button class="btn btn-small" data-hint="voisin">Mot voisin</button>');
     tools.push(`<button class="btn btn-small" data-hint="cat" ${s.revealed.cat ? 'disabled' : ''}>Catégorie</button>`);
     tools.push(`<button class="btn btn-small" data-hint="lettre" ${s.revealed.lettre ? 'disabled' : ''}>1re lettre</button>`);
   }
+  if (s.phase === 'playing' && mode === 'chrono') tools.push('<button class="btn btn-small" data-act="skip">Passer ce mot</button>');
   tools.push('<span class="spacer"></span>');
-  const shared = mode !== 'coop' && s.settings.reveal;
+  const shared = mode !== 'coop' && !PRIVATE_MODES.includes(mode) && s.settings.reveal;
   if (shared) tools.push(`<span class="seg seg-filter" role="group" aria-label="Mots affichés"><button data-filter="all" aria-pressed="${M.filter === 'all'}">Tous</button><button data-filter="me" aria-pressed="${M.filter === 'me'}">Les miens</button></span>`);
   tools.push(`<button class="btn btn-small" data-act="sort">${settings.sort === 'temp' ? 'Tri : température' : 'Tri : chronologique'}</button>`);
   if (s.phase === 'ended') {
@@ -289,7 +324,7 @@ function renderMGame(fresh) {
   if (settings.sort === 'temp') list.sort((a, b) => b.temp - a.temp); else list.reverse();
   $('#mg-hist tbody').innerHTML = list.map(g => {
     const other = mode !== 'coop' && g.pid !== s.me;
-    const cls = [`z-${g.zone}`, last && g.idx === last.idx && g.pid === last.pid ? 'is-last' : '', g.hint ? 'hint-row' : '', other ? 'other' : ''].join(' ');
+    const cls = [`z-${g.zone}`, last && g.idx === last.idx && g.pid === last.pid ? 'is-last' : '', g.hint ? 'hint-row' : '', g.target ? 'target-row' : '', other ? 'other' : ''].join(' ');
     const by = mode === 'coop' || other ? `<span class="by">${pdot(g.pid, g.by, true)}${esc(g.by)}</span>` : '';
     return `<tr class="${cls}" data-idx="${g.idx}" data-pid="${g.pid}"><td class="n">${g.hint ? '–' : g.n}</td><td class="w">${esc(g.word)}${by}</td>`
       + `<td class="t"><span>${fmt(g.temp)}</span></td><td class="r">${proxCell(g)}</td></tr>`;
@@ -297,11 +332,14 @@ function renderMGame(fresh) {
   $('#mg-hist').hidden = !list.length;
   $('#mg-empty').hidden = !!list.length;
   $('#mg-empty').textContent = mode === 'coop' ? 'L\'historique est commun : chaque mot proposé aide toute l\'équipe.'
+    : mode === 'chrono' ? 'Trouve un maximum de mots avant la fin du temps. Bloqué ? Passe au suivant.'
+    : mode === 'inverse' ? 'Propose des mots tièdes : ni trop proches, ni trop loin. Entre 40 et 60 °C, ça compte !'
     : (mode === 'duel' ? 'Tu as 10 coups. Fais-les compter !' : 'Le premier qui trouve gagne. Lance-toi !')
       + (shared ? ' Les mots des autres s’afficheront ici aussi.' : '');
 
   const b = myBest();
-  if (s.phase === 'ended' && s.end && s.end.winner === s.me) setHeat(1);
+  if (mode === 'inverse') setHeat(s.targets / 5);
+  else if (s.phase === 'ended' && s.end && s.end.winner === s.me) setHeat(1);
   else if (!b) setHeat(0);
   else setHeat(b.zone === 'trouve' ? 1 : b.rank ? 0.35 + 0.6 * (1 - b.rank / 1000) : Math.max(0, b.temp / 70 * 0.4));
 }
@@ -312,6 +350,8 @@ function renderMCounter() {
   const coups = s.settings.mode === 'coop' ? s.guesses.filter(g => !g.hint).length : s.myCount;
   let small = `${coups} coup${coups > 1 ? 's' : ''}${s.settings.mode === 'coop' ? ' (équipe)' : ''}`;
   let big = String(coups);
+  if (s.settings.mode === 'chrono') { big = String(s.found.length); small = `mot${s.found.length > 1 ? 's' : ''} trouvé${s.found.length > 1 ? 's' : ''}`; }
+  if (s.settings.mode === 'inverse') { big = `${s.targets}/5`; small = `cibles · ${coups} coup${coups > 1 ? 's' : ''}`; }
   if (s.settings.mode === 'duel') { const left = 10 - s.myCount; big = String(left); small = `coup${left > 1 ? 's' : ''} restant${left > 1 ? 's' : ''}`; if (left <= 3 && s.phase === 'playing') c.classList.add('danger'); }
   if (M.deadline && s.phase === 'playing') {
     const left = Math.max(0, Math.ceil((M.deadline - Date.now()) / 1000));
@@ -335,6 +375,8 @@ $('#mg-form').addEventListener('submit', async e => {
     mmsg(r.msg || '');
     const g = r.guess;
     M.lastMine = g.idx; M.animIdx = g.idx;
+    if (r.next) { M.lastMine = null; M.top100 = false; setHeat(0); playWin(); vibrate([40, 40, 80]); toast(`« ${g.word} » trouvé ! Mot suivant.`); renderMGame(false); input.focus({ preventScroll: true }); return; }
+    if (r.target) toast(`Cible ${r.target}/5 : ${g.word}`);
     if (M.S.guesses.some(x => x.idx === g.idx)) renderMGame(false); // l'état SSE est arrivé avant la réponse
     if (g.zone !== 'trouve') tone(180 + (Math.max(-20, Math.min(100, g.temp)) + 20) * 7, 0.13, g.zone === 'brulant' ? 'triangle' : 'sine');
     if (g.rank && g.rank < 100 && !M.top100) { M.top100 = true; vibrate(120); toast('Tu es dans le top 100 !'); }
@@ -358,7 +400,8 @@ $('#mg-tools').addEventListener('click', async e => {
     const a = b.dataset.act;
     if (a === 'sort') { settings.sort = settings.sort === 'temp' ? 'chrono' : 'temp'; saveSettings(); renderMGame(false); }
     else if (a === 'result') openMultiEnd();
-    else if (a === 'again') await api('start');
+    else if (a === 'again') await startRound();
+    else if (a === 'skip') { await api('skip'); M.lastMine = null; M.top100 = false; setHeat(0); toast('Mot passé.'); }
     else if (a === 'lobby') await api('lobby');
     else if (a === 'stop') { if (confirm('Arrêter la partie pour tout le monde ?')) await api('lobby'); }
     else if (a === 'leave') { if (confirm('Quitter le salon ?')) leaveRoom(); }
@@ -389,21 +432,28 @@ function openMultiEnd() {
   if (!s || !s.end) return;
   const e = s.end, mode = s.settings.mode;
   const medals = ['', '', ''];
+  const scoreCol = mode === 'chrono' ? 'Mots trouvés' : mode === 'inverse' ? 'Cibles' : 'Meilleure temp.';
+  const scoreOf = r => mode === 'chrono' ? `${r.score}${r.words.length ? ` <span class="muted small">(${r.words.map(esc).join(', ')})</span>` : ''}`
+    : mode === 'inverse' ? `${r.score}/5` : r.best > -100 ? fmt(r.best, 1) + ' °C' : '–';
+  const badge = r => mode === 'chrono' ? '' : r.found ? ` <span class="badge">${mode === 'inverse' ? '5 cibles' : 'trouvé'}</span>` : '';
   const rows = e.ranking.map((r, i) => `<tr class="${r.pid === s.me ? 'me' : ''}"><td>${mode === 'coop' ? '' : medals[i] || i + 1}</td>`
-    + `<td>${pdot(r.pid, r.name, true)} ${esc(r.name)}${r.found ? ' <span class="badge">trouvé</span>' : ''}</td><td>${r.best > -100 ? fmt(r.best, 1) + ' °C' : '–'}</td><td>${r.count}</td></tr>`).join('');
+    + `<td>${pdot(r.pid, r.name, true)} ${esc(r.name)}${badge(r)}</td><td>${scoreOf(r)}</td><td>${r.count}</td></tr>`).join('');
   const fun = e.funniest ? `<p class="fun">Mot le plus à côté de la plaque : <b>« ${esc(e.funniest.word)} »</b> par ${esc(e.funniest.by)} (${fmt(e.funniest.temp, 1)} °C)</p>` : '';
   const top = e.top.map(([w, t]) => `<li>${esc(w)}<span>${fmt(t)}</span></li>`).join('');
   const me = e.ranking.findIndex(r => r.pid === s.me);
   const share = mode === 'coop'
     ? `Thermots · Coopération\nTrouvé à ${e.ranking.length} en ${e.total} coups`
-    : `Thermots · ${MMODES[mode].name}\n${me === 0 ? 'Victoire' : `${me + 1}e sur ${e.ranking.length}`} · meilleure température ${fmt(e.ranking[me]?.best ?? 0, 1)} °C`;
+    : `Thermots · ${MMODES[mode].name}\n${me === 0 ? 'Victoire' : `${me + 1}e sur ${e.ranking.length}`} · `
+      + (mode === 'chrono' ? `${e.ranking[me]?.score ?? 0} mots trouvés` : mode === 'inverse' ? `${e.ranking[me]?.score ?? 0}/5 cibles`
+        : `meilleure température ${fmt(e.ranking[me]?.best ?? 0, 1)} °C`);
   const host = isHost();
-  openDialog(`<h2>${esc(e.title)}</h2><p class="muted">Le mot secret était</p><div class="end-word">${esc(e.secret)}</div>`
+  const secretLabel = mode === 'chrono' ? 'Les mots de la série étaient' : mode === 'inverse' ? 'Le mot donné était' : 'Le mot secret était';
+  openDialog(`<h2>${esc(e.title)}</h2><p class="muted">${secretLabel}</p><div class="end-word${mode === 'chrono' ? ' small-words' : ''}">${esc(e.secret)}</div>`
     + `<div class="statrow"><div class="stat"><b>${e.total}</b><span>mots proposés</span></div><div class="stat"><b>${fmtTime(e.duration * 1000)}</b><span>durée</span></div></div>`
-    + `<h3>${mode === 'coop' ? 'L\'équipe' : 'Classement'}</h3><table class="mode-table rank-table"><thead><tr><th></th><th>Joueur</th><th>Meilleure temp.</th><th>Coups</th></tr></thead><tbody>${rows}</tbody></table>`
+    + `<h3>${mode === 'coop' ? 'L\'équipe' : 'Classement'}</h3><table class="mode-table rank-table"><thead><tr><th></th><th>Joueur</th><th>${scoreCol}</th><th>Coups</th></tr></thead><tbody>${rows}</tbody></table>`
     + fun
-    + `<h3>Progression de chacun</h3>${multiCurve(e, e.ranking)}`
-    + `<h3>Les 10 mots les plus proches</h3><ul class="top-list">${top}</ul>`
+    + (mode === 'chrono' ? '' : `<h3>Progression de chacun</h3>${multiCurve(e, e.ranking)}`)
+    + (e.top.length ? `<h3>Les 10 mots les plus proches</h3><ul class="top-list">${top}</ul>` : '')
     + `<div class="dlg-actions">`
     + (host ? '<button class="btn btn-primary" data-e="again">Nouveau mot</button><button class="btn" data-e="lobby">Retour au salon</button>' : '<p class="muted small">L\'hôte peut relancer une partie.</p>')
     + `<button class="btn" data-e="share">Copier</button></div>`,
@@ -411,7 +461,7 @@ function openMultiEnd() {
       const b = ev.target.closest('[data-e]'); if (!b) return;
       try {
         if (b.dataset.e === 'share') copy(share);
-        else if (b.dataset.e === 'again') { closeDialog(); await api('start'); }
+        else if (b.dataset.e === 'again') { closeDialog(); await startRound(); }
         else if (b.dataset.e === 'lobby') { closeDialog(); await api('lobby'); }
       } catch (err) { toast(serverMsg(err)); }
     }));
