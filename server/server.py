@@ -20,6 +20,10 @@ from array import array
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import accounts  # noqa: E402
+import db  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "web")
 DATA = os.path.join(WEB, "data")
@@ -35,6 +39,9 @@ MODE_NAMES = {"course": "Course", "coop": "Coopération", "duel": "10 mots duel"
               "chrono": "Contre-la-montre", "inverse": "Défi inversé"}
 CHRONO_DEFAULT = 3            # minutes, si l'hôte n'a pas fixé de limite
 INVERSE_TARGETS = 5           # défi inversé : 5 mots entre 40 et 60 °C
+RANKED_SIZES = (4, 8)         # ranked : parties à 4 ou 8, chacun pour soi
+RANKED_WAIT = 60              # au-delà (secondes), la partie part avec les joueurs présents (2 minimum)
+RANKED_MINUTES = 10
 
 # ---------------------------------------------------------------- données
 with open(os.path.join(DATA, "words.txt"), encoding="utf-8") as f:
@@ -79,6 +86,20 @@ def _daily_order():
 
 
 DAILY_ORDER = _daily_order()
+
+
+_banned = {"at": 0.0, "set": set()}
+
+
+def banned_words():
+    """Mots retirés par l'admin (relus toutes les 60 s)."""
+    if time.time() - _banned["at"] > 60:
+        try:
+            _banned["set"] = accounts.banned_words()
+        except Exception as e:
+            sys.stderr.write(f"[db] {e!r}\n")
+        _banned["at"] = time.time()
+    return _banned["set"]
 
 
 def daily_meta(n):
@@ -171,6 +192,8 @@ class ApiError(Exception):
 class Player:
     def __init__(self, pid, token, name, avatar):
         self.pid, self.token, self.name, self.avatar = pid, token, name, avatar
+        self.user_id = None    # compte lié (None : invité)
+        self.rank = None       # rang affiché (comptes)
         self.queues = []
         self.reset()
 
@@ -199,6 +222,8 @@ class Room:
         self.settings = {"mode": "course", "level": "courant", "theme": "", "time": 0, "hints": True, "reveal": True,
                          "source": "random", "day": 1}
         self.chain = []        # contre-la-montre : la même série de mots pour tous
+        self.ranked = False
+        self.forfeits = []     # ranked : joueurs partis en cours de partie (classés derniers)
         self.phase = "lobby"
         self.sec = None
         self.shared = []       # coop : historique commun
@@ -213,19 +238,28 @@ class Room:
         self.next_pid = 1
 
     # -- joueurs
-    def add_player(self, token, name):
+    def add_player(self, token, name, user=None):
         for p in self.players.values():
             if p.token == token:
+                if user:
+                    p.user_id, p.rank = user["id"], user["rank"]["name"]
+                    name = user["name"]
                 if name:
                     p.name = self.unique_name(name, p)
                 return p
+        if self.ranked:
+            raise ApiError("Partie classée : on ne peut pas la rejoindre.")
         if len(self.players) >= MAX_PLAYERS:
             raise ApiError("Le salon est complet (8 joueurs).")
         pid = f"p{self.next_pid}"
         self.next_pid += 1
         taken = {p.avatar for p in self.players.values()}
         avatar = next((a for a in AVATARS if a not in taken), "🙂")
+        if user:
+            name = user["name"]
         p = Player(pid, token, self.unique_name(name, None), avatar)
+        if user:
+            p.user_id, p.rank = user["id"], user["rank"]["name"]
         self.players[pid] = p
         if self.host is None:
             self.host = pid
@@ -246,7 +280,10 @@ class Room:
         for q in p.queues:
             q.put(("kicked", {}))
         self.system(f"{p.name} a quitté le salon.")
-        if self.host == p.pid:
+        if self.ranked:
+            if self.phase == "playing":
+                self.forfeits.append(p)
+        elif self.host == p.pid:
             self.host = next(iter(self.players), None)
         if self.phase == "playing":
             self.check_end()
@@ -274,6 +311,8 @@ class Room:
         s = self.settings
         tag = "theme:" + s["theme"] if s["theme"] else s["level"]
         pool = [m for m in SECRETS if tag in m["t"]] or [m for m in SECRETS if "courant" in m["t"]]
+        ban = banned_words()
+        pool = [m for m in pool if m["i"] not in ban] or pool
         fresh = [m for m in pool if m["i"] not in self.used] or pool
         meta = random.choice(fresh)
         self.used.add(meta["i"])
@@ -303,7 +342,10 @@ class Room:
         self.deadline = self.start + minutes * 60 if minutes else 0
         self.end = None
         extra = f" (Mot du jour n°{s['day']})" if self.daily() else ""
-        self.system(f"Partie lancée : {MODE_NAMES[s['mode']]}{extra}.")
+        if self.ranked:
+            self.system(f"Partie classée à {len(self.players)} : le premier qui trouve gagne. {RANKED_MINUTES} minutes, sans indice.")
+        else:
+            self.system(f"Partie lancée : {MODE_NAMES[s['mode']]}{extra}.")
 
     def guess(self, p, raw):
         if self.phase != "playing":
@@ -429,6 +471,16 @@ class Room:
     def check_end(self):
         if self.phase != "playing":
             return
+        if self.ranked and len(self.players) <= 1:
+            last = next(iter(self.players.values()), None)
+            found = last is not None and last.found_at is not None
+            self.finish(winner=last)
+            if last and not found and self.end:
+                self.end["title"] = f"{last.name} gagne : les autres ont abandonné."
+                for r in self.end["ranking"]:
+                    if r["pid"] == last.pid:
+                        r["found"] = False
+            return
         if self.settings["mode"] == "duel" and self.players and all(p.finished for p in self.players.values()):
             self.finish()
 
@@ -503,10 +555,59 @@ class Room:
             "total": len(real),
             "duration": round(time.time() - self.start),
         }
+        self.record(ranking, winner, all_guesses)
         if mode == "chrono":
             self.system(f"Les mots étaient : {secret}.")
         elif mode != "inverse":
             self.system(f"Le mot secret était « {self.sec.word} ».")
+
+    # -- enregistrement en base (statistiques, MMR)
+    def record(self, ranking, winner, all_guesses):
+        mode = self.settings["mode"]
+        real = [g for g in all_guesses if not g["hint"]]
+        if not real and not self.ranked:
+            return  # partie arrêtée sans aucun mot proposé
+        order = list(ranking) + [p for p in self.forfeits if p not in ranking]
+        rows = []
+        for place, p in enumerate(order, 1):
+            src = [g for g in real if g["pid"] == p.pid] if mode == "coop" else [g for g in p.guesses if not g["hint"]]
+            if mode == "coop":
+                won = winner is not None
+            elif mode == "duel":
+                won = p.found_at is not None and place == 1
+            else:
+                won = p is winner
+            score = (len(p.found_words) if mode == "chrono" else p.targets if mode == "inverse"
+                     else max((g["temp"] for g in src), default=-100.0))
+            rows.append({"user_id": p.user_id, "won": won and p not in self.forfeits, "place": place,
+                         "guesses": len(src) if mode == "coop" else p.count, "hints": len(p.hints),
+                         "score": score, "pid": p.pid})
+        if self.ranked:
+            try:
+                ids = [p.user_id for p in order if p.user_id]
+                cur = accounts.users_mmr(ids)
+                ordered = [(p.user_id, *cur[p.user_id]) for p in order if p.user_id in cur]
+                deltas = accounts.mmr_changes(ordered)
+                accounts.apply_mmr(deltas)
+                self.end["mmr"] = {}
+                for p in order:
+                    if p.user_id in deltas:
+                        before, games = cur[p.user_id]
+                        new = before + deltas[p.user_id]
+                        self.end["mmr"][p.pid] = {"before": before, "delta": deltas[p.user_id], "mmr": new,
+                                                  "rank": accounts.rank_of(new, games + 1)["name"]}
+                for r in rows:
+                    if r["user_id"] in deltas:
+                        r["mmr_before"], r["mmr_delta"] = cur[r["user_id"]][0], deltas[r["user_id"]]
+            except Exception as e:
+                sys.stderr.write(f"[db] MMR : {e!r}\n")
+        for p in self.forfeits:
+            if p not in ranking:
+                self.end["ranking"].append({"pid": p.pid, "name": p.name, "avatar": p.avatar, "best": -100.0, "count": p.count,
+                                            "found": False, "forfeit": True, "score": 0, "words": []})
+        kind = "ranked" if self.ranked else "multi"
+        word = None if mode == "chrono" else self.sec.idx
+        db.later(accounts.record_game, kind, mode, word, round(time.time() - self.start, 1), rows, [g["idx"] for g in real])
 
     # -- vue par joueur : chacun ne reçoit que ce qu'il a le droit de voir
     def view(self, me):
@@ -521,6 +622,7 @@ class Room:
                 "best": round(b["temp"], 2) if b else None, "zone": b["zone"] if b else None,
                 "rank": b["rank"] if b else None, "finished": p.finished,
                 "score": len(p.found_words) if mode == "chrono" else p.targets,
+                "account": p.user_id is not None, "tier": p.rank if p.user_id else None,
             })
         coop = mode == "coop"
         hints_used = self.shared_hints if coop else me.hints
@@ -534,6 +636,7 @@ class Room:
         private = mode in ("chrono", "inverse")  # chacun son mot (chrono) ou les cibles se copieraient (inversé)
         return {
             "code": self.code, "me": me.pid, "host": self.host, "phase": self.phase, "round": self.round,
+            "ranked": self.ranked,
             "settings": self.settings, "players": players,
             "guesses": self.shared if coop else (
                 sorted((g for p in self.players.values() for g in p.guesses), key=lambda g: g["at"])
@@ -600,18 +703,191 @@ def clean_settings(room, s):
 
 
 # ---------------------------------------------------------------- API
-def api(path, body):
+# ---- ranked : file d'attente et mise en relation
+QUEUE = {n: [] for n in RANKED_SIZES}   # n -> [{uid, name, user, token, since}]
+MATCHED = {}                             # uid -> (code, time)
+
+
+def queue_of(uid):
+    for n, q in QUEUE.items():
+        for e in q:
+            if e["uid"] == uid:
+                return n, e
+    return None, None
+
+
+def ranked_join(user, token, size):
+    if size not in RANKED_SIZES:
+        raise ApiError("Taille de partie inconnue.")
+    if any(user["id"] == p.user_id for r in ROOMS.values() if r.ranked and r.phase == "playing" for p in r.players.values()):
+        raise ApiError("Tu as déjà une partie classée en cours.")
+    ranked_leave(user)
+    MATCHED.pop(user["id"], None)
+    QUEUE[size].append({"uid": user["id"], "name": user["name"], "user": user, "token": token, "since": time.time()})
+    try_match()
+    return ranked_status(user)
+
+
+def ranked_leave(user):
+    for q in QUEUE.values():
+        q[:] = [e for e in q if e["uid"] != user["id"]]
+
+
+def ranked_status(user):
+    m = MATCHED.get(user["id"])
+    if m:
+        return {"state": "matched", "code": m[0]}
+    n, e = queue_of(user["id"])
+    if not e:
+        return {"state": "idle", "queues": {str(k): len(v) for k, v in QUEUE.items()}}
+    e["seen"] = time.time()
+    return {"state": "waiting", "size": n, "count": len(QUEUE[n]), "waited": round(time.time() - e["since"]),
+            "fallback": RANKED_WAIT}
+
+
+def try_match():
+    now = time.time()
+    for n, q in QUEUE.items():
+        # on retire les joueurs qui ne demandent plus de nouvelles (onglet fermé)
+        q[:] = [e for e in q if now - e.get("seen", e["since"]) < 20]
+        while len(q) >= n or (len(q) >= 2 and now - q[0]["since"] >= RANKED_WAIT):
+            group, q[:] = q[:n], q[n:]
+            start_ranked(group)
+    for uid, (code, at) in list(MATCHED.items()):
+        if now - at > 120:
+            MATCHED.pop(uid, None)
+
+
+def start_ranked(group):
+    room = Room(new_code())
+    room.settings = {**room.settings, "mode": "course", "level": "courant", "theme": "", "time": RANKED_MINUTES,
+                     "hints": False, "reveal": False, "source": "random"}
+    ROOMS[room.code] = room
+    for e in group:
+        room.add_player(e["token"], e["name"], e["user"])
+    room.ranked = True  # après l'ajout des joueurs : plus personne ne peut entrer
+    room.host = None    # personne ne pilote une partie classée
+    room.start_game()
+    for e in group:
+        MATCHED[e["uid"]] = (room.code, time.time())
+
+
+def live_counts():
+    with LOCK:
+        rooms = [r for r in ROOMS.values() if r.players]
+        return {
+            "rooms": len(rooms), "playing": sum(1 for r in rooms if r.phase == "playing"),
+            "ranked": sum(1 for r in rooms if r.ranked and r.phase == "playing"),
+            "online": sum(1 for r in rooms for p in r.players.values() if p.connected),
+            "queue": {str(k): len(v) for k, v in QUEUE.items()},
+        }
+
+
+# ---- comptes, statistiques, admin : sans le verrou des salons (accès base de données)
+def word_index(raw):
+    i = lookup(normalize(str(raw or "")))
+    if i is None:
+        raise ApiError("Mot inconnu.")
+    return i
+
+
+def api_account(path, body, ip, site):
+    user = accounts.user_from_token(str(body.get("auth", ""))[:100])
+    if path == "/api/hello":
+        accounts.visit(body.get("vid"))
+        return {"user": user, "banned": sorted(banned_words()), "mail": accounts.mail_configured()}
+    if path == "/api/auth/register":
+        token, u = accounts.register(body.get("email"), body.get("name"), body.get("password"), ip)
+        return {"auth": token, "user": u}
+    if path == "/api/auth/login":
+        token, u = accounts.login(body.get("email"), body.get("password"), ip)
+        return {"auth": token, "user": u}
+    if path == "/api/auth/forgot":
+        accounts.forgot(body.get("email"), ip, site)
+        return {"ok": True, "mail": accounts.mail_configured()}
+    if path == "/api/auth/reset":
+        token, u = accounts.reset_password(body.get("token"), body.get("password"))
+        return {"auth": token, "user": u}
+    if path == "/api/leaderboard":
+        return accounts.leaderboard("week" if body.get("kind") == "week" else "all")
+    if path == "/api/stats/player":
+        return accounts.player_stats(int(body.get("id") or 0), WORDS)
+    if path == "/api/solo":
+        mode = str(body.get("mode", ""))[:12]
+        if mode not in accounts.MODE_LABELS:
+            raise ApiError("Mode inconnu.")
+        word = body.get("word")
+        word = int(word) if isinstance(word, int) and 0 <= word < len(WORDS) else None
+        guessed = [int(i) for i in (body.get("words") or [])[:300] if isinstance(i, int) and 0 <= i < len(WORDS)]
+        accounts.visit(body.get("vid"))
+        row = {"user_id": user["id"] if user else None, "won": bool(body.get("won")), "place": 1,
+               "guesses": max(0, min(5000, int(body.get("guesses") or 0))), "hints": max(0, min(50, int(body.get("hints") or 0))),
+               "score": float(body.get("score") or 0)}
+        db.later(accounts.record_game, "solo", mode, word, max(0.0, min(86400.0, float(body.get("duration") or 0))), [row], guessed)
+        return {}
+    # --- à partir d'ici : connecté
+    if not user:
+        raise ApiError("Connecte-toi d'abord.")
+    if path == "/api/auth/me":
+        return {"user": user}
+    if path == "/api/auth/logout":
+        accounts.logout(str(body.get("auth", "")))
+        return {}
+    if path == "/api/auth/name":
+        return {"user": accounts.change_name(user, body.get("name"))}
+    if path == "/api/auth/password":
+        accounts.change_password(user, body.get("old"), body.get("password"))
+        return {}
+    if path == "/api/stats/me":
+        return accounts.player_stats(user["id"], WORDS)
+    if path.startswith("/api/ranked/"):
+        with LOCK:
+            if path == "/api/ranked/join":
+                token = str(body.get("token", ""))[:64]
+                if len(token) < 16:
+                    raise ApiError("Jeton invalide.")
+                return ranked_join(user, token, int(body.get("size") or 4))
+            if path == "/api/ranked/status":
+                return ranked_status(user)
+            if path == "/api/ranked/leave":
+                ranked_leave(user)
+                return {}
+    if path.startswith("/api/admin/"):
+        if not user["admin"]:
+            raise ApiError("Réservé à l'admin.")
+        if path == "/api/admin/dashboard":
+            return accounts.admin_dashboard(WORDS, live_counts())
+        if path == "/api/admin/users":
+            return {"users": accounts.admin_users(body.get("q"))}
+        if path == "/api/admin/ban":
+            accounts.admin_ban(int(body.get("id") or 0), bool(body.get("banned")))
+            return {}
+        if path == "/api/admin/reset_link":
+            return {"link": accounts.admin_reset_link(int(body.get("id") or 0), site)}
+        if path == "/api/admin/word":
+            i = word_index(body.get("word"))
+            accounts.admin_word_ban(i, bool(body.get("banned")))
+            _banned["at"] = 0
+            return {"word": WORDS[i]}
+    raise ApiError("Route inconnue.")
+
+
+ACCOUNT_ROUTES = ("/api/hello", "/api/auth/", "/api/leaderboard", "/api/stats/", "/api/solo", "/api/ranked/", "/api/admin/")
+SITE = ""  # adresse du site pour les liens envoyés par e-mail (voir main)
+
+
+def api(path, body, user=None):
     token = str(body.get("token", ""))[:64]
     if len(token) < 16:
         raise ApiError("Jeton invalide.")
     if path == "/api/create":
         room = Room(new_code())
         ROOMS[room.code] = room
-        p = room.add_player(token, str(body.get("name", "")))
+        p = room.add_player(token, str(body.get("name", "")), user)
         return {"code": room.code, "pid": p.pid}
     room = get_room(body.get("code"))
     if path == "/api/join":
-        p = room.add_player(token, str(body.get("name", "")))
+        p = room.add_player(token, str(body.get("name", "")), user)
         room.broadcast()
         return {"code": room.code, "pid": p.pid}
     p = room.by_token(token)
@@ -694,13 +970,23 @@ class Handler(SimpleHTTPRequestHandler):
             if n > 10000:
                 raise ApiError("Requête trop grosse.")
             body = json.loads(self.rfile.read(n) or b"{}")
-            with LOCK:
-                res = api(path, body)
+            if not isinstance(body, dict):
+                raise ApiError("Requête invalide.")
+            if path.startswith(ACCOUNT_ROUTES):
+                ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+                res = api_account(path, body, ip, SITE)
+            else:
+                user = accounts.user_from_token(str(body.get("auth", ""))[:100]) if path in ("/api/create", "/api/join") else None
+                with LOCK:
+                    res = api(path, body, user)
             self.send_json(200, res)
-        except ApiError as e:
+        except (ApiError, accounts.AuthError) as e:
             self.send_json(400, {"error": str(e)})
-        except (ValueError, json.JSONDecodeError):
+        except (ValueError, TypeError, json.JSONDecodeError):
             self.send_json(400, {"error": "Requête invalide."})
+        except Exception as e:  # base de données injoignable, etc.
+            sys.stderr.write(f"[erreur] {path} : {e!r}\n")
+            self.send_json(500, {"error": "Erreur serveur, réessaie dans un instant."})
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -753,6 +1039,7 @@ def ticker():
         time.sleep(1)
         now = time.time()
         with LOCK:
+            try_match()
             for code, room in list(ROOMS.items()):
                 if room.phase == "playing" and room.deadline and now >= room.deadline:
                     room.finish(timeout=True)
@@ -767,6 +1054,9 @@ def main():
     port = int(args[0]) if args else int(os.environ.get("PORT", 8137))
     # En local, seul ce PC y accède par défaut ; --lan ouvre le serveur au réseau local.
     host = "0.0.0.0" if ("--lan" in sys.argv or "PORT" in os.environ) else "127.0.0.1"
+    global SITE
+    SITE = os.environ.get("SITE_URL") or f"http://localhost:{port}"
+    db.init()
     threading.Thread(target=ticker, daemon=True).start()
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True

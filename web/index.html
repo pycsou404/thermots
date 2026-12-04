@@ -6,7 +6,7 @@
 <title>Thermots — trouve le mot secret</title>
 <meta name="description" content="Tu tapes un mot, le jeu te dit à quel point tu chauffes. Trouve le mot secret.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23141414'/><rect x='13' y='5' width='6' height='16' fill='%23efebe3'/><circle cx='16' cy='23' r='6' fill='%23e8452c'/></svg>">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <div id="heat" aria-hidden="true"></div>
@@ -19,6 +19,7 @@
     <button id="btn-help" class="nav-btn">Règles</button>
     <button id="btn-stats" class="nav-btn">Stats</button>
     <button id="btn-settings" class="nav-btn">Réglages</button>
+    <button id="btn-account" class="nav-btn nav-account">Compte</button>
   </nav>
 </header>
 
@@ -42,6 +43,18 @@
       <span class="fb-sub">Salon privé · Course, Coop, Duel, Contre-la-montre, Défi inversé</span>
       <span class="fb-go" aria-hidden="true">→</span>
     </button>
+    <div class="home-duo">
+      <button id="home-ranked" class="friends-btn ranked-btn">
+        <span class="fb-title">Ranked</span>
+        <span class="fb-sub" id="home-ranked-sub">Parties à 4 ou 8, MMR et rangs</span>
+        <span class="fb-go" aria-hidden="true">→</span>
+      </button>
+      <button id="home-board" class="friends-btn">
+        <span class="fb-title">Classement</span>
+        <span class="fb-sub">Top de la semaine et général</span>
+        <span class="fb-go" aria-hidden="true">→</span>
+      </button>
+    </div>
     <h2 class="section-label">Modes solo</h2>
     <div class="mode-grid" id="mode-grid"></div>
   </section>
@@ -122,6 +135,13 @@
     <div id="mg-chat-slot"></div>
   </section>
 
+  <!-- Comptes, profil, ranked, classement, admin (account.js) -->
+  <section id="view-account" class="view" hidden></section>
+  <section id="view-profile" class="view" hidden></section>
+  <section id="view-ranked" class="view" hidden></section>
+  <section id="view-board" class="view" hidden></section>
+  <section id="view-admin" class="view view-wide" hidden></section>
+
   <!-- Chat (déplacé entre le salon et la partie) -->
   <div id="chat" class="chat card" hidden>
     <div class="chat-head">
@@ -173,8 +193,9 @@
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<script src="config.js?v=5"></script>
-<script src="game.js?v=5"></script>
-<script src="multi.js?v=5"></script>
+<script src="config.js?v=6"></script>
+<script src="game.js?v=6"></script>
+<script src="multi.js?v=6"></script>
+<script src="account.js?v=6"></script>
 </body>
 </html>

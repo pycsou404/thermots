@@ -1,2 +1,4 @@
-# Seulement pour le serveur multijoueur (accélère les calculs ; il marche aussi sans)
+# Serveur : calculs rapides (numpy) et base PostgreSQL en ligne (psycopg).
+# En local sans DATABASE_URL, le serveur utilise SQLite : psycopg est alors inutile.
 numpy
+psycopg[binary]

@@ -27,6 +27,26 @@ Puis ouvrir http://localhost:8137. Le serveur sert le jeu et gère les salons mu
   site GitHub Pages l'utilise. Le serveur sert aussi le jeu complet à sa propre adresse.
   Sur l'offre gratuite, le serveur s'endort après 15 min sans visite (réveil ≈ 30 s) et les salons sont effacés au redémarrage.
 
+## Comptes, ranked et admin
+
+- **Comptes** (e-mail + mot de passe, facultatifs) : statistiques par mode, historique, MMR. Mots de passe hachés (scrypt).
+- **Ranked** : file d'attente 4 ou 8 joueurs, Course chacun pour soi, 10 min, sans indice, mots des autres cachés.
+  Si la file ne se remplit pas, la partie part après 1 min avec les joueurs présents (2 minimum).
+  MMR façon Elo à plusieurs (départ 1000), rangs Bronze → Maître après 3 parties de placement. Quitter = dernière place.
+- **Classements** : de la semaine (MMR gagné depuis lundi) et général.
+- **Tableau de bord admin** (comptes listés dans `ADMIN_EMAILS`) : joueurs, parties, visiteurs, mots les plus durs ou
+  proposés, suspension de joueurs, lien de nouveau mot de passe, mots retirés des mots secrets.
+
+Base de données : PostgreSQL (Neon) si `DATABASE_URL` est défini, sinon un fichier SQLite `data/thermots.db` (local).
+Variables d'environnement du serveur (Render > Environment) :
+
+| Variable | Rôle |
+|---|---|
+| `DATABASE_URL` | adresse de connexion Neon `postgresql://…` |
+| `ADMIN_EMAILS` | e-mail(s) des comptes admin, séparés par des virgules |
+| `SITE_URL` | adresse du jeu, pour les liens envoyés par e-mail |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | envoi des e-mails « mot de passe oublié » (facultatif) |
+
 ## Multijoueur
 
 Salon privé : code à 4 lettres ou lien `?salon=CODE`, jusqu'à 8 joueurs, un pseudo suffit.

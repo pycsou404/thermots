@@ -1,5 +1,6 @@
 # Déploiement du serveur multijoueur sur Render (offre gratuite).
 # Sur render.com : New + > Blueprint > choisir ce dépôt.
+# Les secrets (DATABASE_URL, SMTP_PASS…) se saisissent dans Render > Environment, jamais ici.
 services:
   - type: web
     name: thermots
@@ -8,3 +9,20 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: python server/server.py
     healthCheckPath: /api/ping
+    envVars:
+      - key: DATABASE_URL      # adresse de connexion Neon (postgresql://…)
+        sync: false
+      - key: ADMIN_EMAILS      # e-mail(s) du ou des comptes admin, séparés par des virgules
+        sync: false
+      - key: SITE_URL          # adresse du jeu, pour les liens « mot de passe oublié »
+        value: https://pycsou404.github.io/thermots
+      - key: SMTP_HOST         # envoi d'e-mails (facultatif) : ex. smtp-relay.brevo.com
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM         # ex. Thermots <adresse@vérifiée>
+        sync: false

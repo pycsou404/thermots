@@ -45,7 +45,7 @@ async function api(path, body = {}) {
   try {
     r = await fetch(API + '/api/' + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, code: body.code ?? M.code, token: myToken() }),
+      body: JSON.stringify({ ...body, code: body.code ?? M.code, token: myToken(), auth: window.ACC?.token || undefined }),
     });
   } catch { throw new Error('Serveur injoignable.'); }
   let data = {};
@@ -61,7 +61,10 @@ const serverMsg = e => e.message === 'NO_SERVER'
 /* ---------- Accueil multi ---------- */
 function openMultiHome(code = '') {
   showView('mhome');
-  $('#m-name').value = store.get('name', '');
+  const acc = window.ACC?.user;
+  $('#m-name').value = acc ? acc.name : store.get('name', '');
+  $('#m-name').readOnly = !!acc;
+  $('#m-name').title = acc ? 'Pseudo de ton compte' : '';
   $('#m-code').value = code;
   $('#m-home-msg').textContent = '';
   (store.get('name', '') ? (code ? $('#m-code') : $('#m-create')) : $('#m-name')).focus();
@@ -235,9 +238,10 @@ function renderMGame(fresh) {
   const s = M.S, mode = s.settings.mode, m = MMODES[mode];
   if ($('#view-mgame').hidden) showView('mgame');
   placeChat('#mg-chat-slot');
-  $('#mg-title').textContent = m.name;
+  $('#mg-title').textContent = s.ranked ? 'Ranked' : m.name;
   const theme = isDaily(s.settings) ? ` · Mot du jour n°${s.settings.day}` : s.settings.theme ? ' · ' + THEMES[s.settings.theme] : '';
-  $('#mg-sub').textContent = `Salon ${s.code} · partie ${s.round}${theme}`;
+  $('#mg-sub').textContent = s.ranked ? `Partie classée à ${s.players.length} · sans indice · mots des autres cachés`
+    : `Salon ${s.code} · partie ${s.round}${theme}`;
   renderMCounter();
 
   // Bandeau des joueurs : température max de chacun
@@ -252,7 +256,7 @@ function renderMGame(fresh) {
     const rank = p.rank ? `#${p.rank}` : '';
     return `<div class="pchip ${p.zone ? 'z-' + p.zone : ''} ${p.pid === s.me ? 'me' : ''} ${p.connected ? '' : 'offline'}">`
       + `${pdot(p.pid, p.name)}<span class="pn">${esc(p.name)}${state}</span>`
-      + `<span class="pt">${t}</span><span class="pc">${p.count} coup${p.count > 1 ? 's' : ''} ${rank}</span></div>`;
+      + `<span class="pt">${t}</span><span class="pc">${p.count} coup${p.count > 1 ? 's' : ''} ${rank}${s.ranked && p.tier ? ' · ' + esc(p.tier) : ''}</span></div>`;
   }).join('');
 
   // Bandeau : mot donné (défi inversé) ou numéro du mot (contre-la-montre)
@@ -304,6 +308,7 @@ function renderMGame(fresh) {
   tools.push(`<button class="btn btn-small" data-act="sort">${settings.sort === 'temp' ? 'Tri : température' : 'Tri : chronologique'}</button>`);
   if (s.phase === 'ended') {
     tools.push('<button class="btn btn-small btn-primary" data-act="result">Voir le résultat</button>');
+    if (s.ranked) tools.push('<button class="btn btn-small" data-act="requeue">Rejouer en ranked</button>');
     if (isHost()) {
       tools.push('<button class="btn btn-small" data-act="again">Nouveau mot</button>');
       tools.push('<button class="btn btn-small" data-act="lobby">Salon</button>');
@@ -404,7 +409,8 @@ $('#mg-tools').addEventListener('click', async e => {
     else if (a === 'skip') { await api('skip'); M.lastMine = null; M.top100 = false; setHeat(0); toast('Mot passé.'); }
     else if (a === 'lobby') await api('lobby');
     else if (a === 'stop') { if (confirm('Arrêter la partie pour tout le monde ?')) await api('lobby'); }
-    else if (a === 'leave') { if (confirm('Quitter le salon ?')) leaveRoom(); }
+    else if (a === 'requeue') requeueRanked();
+    else if (a === 'leave') { if (confirm(M.S.ranked && M.S.phase === 'playing' ? 'Quitter la partie classée ? Elle compte comme une défaite.' : 'Quitter le salon ?')) leaveRoom(); }
   } catch (err) { toast(serverMsg(err)); }
   if (!$('#mg-input').disabled) $('#mg-input').focus({ preventScroll: true });
 });
@@ -435,9 +441,10 @@ function openMultiEnd() {
   const scoreCol = mode === 'chrono' ? 'Mots trouvés' : mode === 'inverse' ? 'Cibles' : 'Meilleure temp.';
   const scoreOf = r => mode === 'chrono' ? `${r.score}${r.words.length ? ` <span class="muted small">(${r.words.map(esc).join(', ')})</span>` : ''}`
     : mode === 'inverse' ? `${r.score}/5` : r.best > -100 ? fmt(r.best, 1) + ' °C' : '–';
-  const badge = r => mode === 'chrono' ? '' : r.found ? ` <span class="badge">${mode === 'inverse' ? '5 cibles' : 'trouvé'}</span>` : '';
+  const badge = r => r.forfeit ? ' <span class="badge alt">abandon</span>' : mode === 'chrono' ? '' : r.found ? ` <span class="badge">${mode === 'inverse' ? '5 cibles' : 'trouvé'}</span>` : '';
+  const delta = r => e.mmr?.[r.pid] ? ` <span class="delta ${e.mmr[r.pid].delta >= 0 ? 'up' : 'down'}">${e.mmr[r.pid].delta >= 0 ? '+' : ''}${e.mmr[r.pid].delta}</span>` : '';
   const rows = e.ranking.map((r, i) => `<tr class="${r.pid === s.me ? 'me' : ''}"><td>${mode === 'coop' ? '' : medals[i] || i + 1}</td>`
-    + `<td>${pdot(r.pid, r.name, true)} ${esc(r.name)}${badge(r)}</td><td>${scoreOf(r)}</td><td>${r.count}</td></tr>`).join('');
+    + `<td>${pdot(r.pid, r.name, true)} ${esc(r.name)}${badge(r)}${delta(r)}</td><td>${scoreOf(r)}</td><td>${r.count}</td></tr>`).join('');
   const fun = e.funniest ? `<p class="fun">Mot le plus à côté de la plaque : <b>« ${esc(e.funniest.word)} »</b> par ${esc(e.funniest.by)} (${fmt(e.funniest.temp, 1)} °C)</p>` : '';
   const top = e.top.map(([w, t]) => `<li>${esc(w)}<span>${fmt(t)}</span></li>`).join('');
   const me = e.ranking.findIndex(r => r.pid === s.me);
@@ -447,15 +454,21 @@ function openMultiEnd() {
       + (mode === 'chrono' ? `${e.ranking[me]?.score ?? 0} mots trouvés` : mode === 'inverse' ? `${e.ranking[me]?.score ?? 0}/5 cibles`
         : `meilleure température ${fmt(e.ranking[me]?.best ?? 0, 1)} °C`);
   const host = isHost();
+  const mm = e.mmr?.[s.me];
+  const mmrLine = mm ? `<div class="mmr-line ${mm.delta >= 0 ? 'up' : 'down'}"><b>${mm.delta >= 0 ? '+' : ''}${mm.delta} MMR</b><span>${mm.before} → ${mm.mmr} · ${esc(mm.rank)}</span></div>` : '';
+  const actions = s.ranked
+    ? '<button class="btn btn-primary" data-e="requeue">Rejouer en ranked</button><button class="btn" data-e="home">Accueil</button>'
+    : (host ? '<button class="btn btn-primary" data-e="again">Nouveau mot</button><button class="btn" data-e="lobby">Retour au salon</button>' : '<p class="muted small">L\'hôte peut relancer une partie.</p>');
   const secretLabel = mode === 'chrono' ? 'Les mots de la série étaient' : mode === 'inverse' ? 'Le mot donné était' : 'Le mot secret était';
   openDialog(`<h2>${esc(e.title)}</h2><p class="muted">${secretLabel}</p><div class="end-word${mode === 'chrono' ? ' small-words' : ''}">${esc(e.secret)}</div>`
+    + mmrLine
     + `<div class="statrow"><div class="stat"><b>${e.total}</b><span>mots proposés</span></div><div class="stat"><b>${fmtTime(e.duration * 1000)}</b><span>durée</span></div></div>`
     + `<h3>${mode === 'coop' ? 'L\'équipe' : 'Classement'}</h3><table class="mode-table rank-table"><thead><tr><th></th><th>Joueur</th><th>${scoreCol}</th><th>Coups</th></tr></thead><tbody>${rows}</tbody></table>`
     + fun
     + (mode === 'chrono' ? '' : `<h3>Progression de chacun</h3>${multiCurve(e, e.ranking)}`)
     + (e.top.length ? `<h3>Les 10 mots les plus proches</h3><ul class="top-list">${top}</ul>` : '')
     + `<div class="dlg-actions">`
-    + (host ? '<button class="btn btn-primary" data-e="again">Nouveau mot</button><button class="btn" data-e="lobby">Retour au salon</button>' : '<p class="muted small">L\'hôte peut relancer une partie.</p>')
+    + actions
     + `<button class="btn" data-e="share">Copier</button></div>`,
     body => body.addEventListener('click', async ev => {
       const b = ev.target.closest('[data-e]'); if (!b) return;
@@ -463,8 +476,17 @@ function openMultiEnd() {
         if (b.dataset.e === 'share') copy(share);
         else if (b.dataset.e === 'again') { closeDialog(); await startRound(); }
         else if (b.dataset.e === 'lobby') { closeDialog(); await api('lobby'); }
+        else if (b.dataset.e === 'requeue') { closeDialog(); requeueRanked(); }
+        else if (b.dataset.e === 'home') { closeDialog(); leaveRoom(); }
       } catch (err) { toast(serverMsg(err)); }
     }));
+}
+
+// Ranked : quitter la partie terminée et repartir en file d'attente (même taille)
+async function requeueRanked() {
+  const size = M.S?.players.length > 4 ? 8 : 4;
+  await leaveRoom();
+  if (window.openRanked) openRanked(size, true);
 }
 
 /* ---------- Chat ---------- */
@@ -509,14 +531,14 @@ $('#chat-toggle').addEventListener('click', () => {
 $('#btn-home').addEventListener('click', e => {
   if (!M.code) return;
   e.stopImmediatePropagation();
-  if (confirm('Quitter le salon ?')) leaveRoom();
+  if (confirm(M.S?.ranked && M.S.phase === 'playing' ? 'Quitter la partie classée ? Elle compte comme une défaite.' : 'Quitter le salon ?')) leaveRoom();
 }, { capture: true });
 
 // Au chargement : lien d'invitation (?salon=ABCD) ou reconnexion après un rechargement de page
 window.onBrulantReady = () => {
   const code = (new URLSearchParams(location.search).get('salon') || tabStore.get('room', '') || '').toUpperCase();
   if (!/^[A-Z]{4}$/.test(code)) return false;
-  const name = store.get('name', '');
+  const name = window.ACC?.user?.name || store.get('name', '');
   if (!name) { openMultiHome(code); return true; }
   api('join', { name, code })
     .then(r => enterRoom(r.code))

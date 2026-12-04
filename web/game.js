@@ -114,7 +114,8 @@ async function loadSecret(meta) {
   return sec;
 }
 
-const pool = tag => SECRETS.filter(s => s.t.includes(tag));
+let BANNED = new Set(); // mots retirés par l'admin (reçus du serveur)
+const pool = tag => { const p = SECRETS.filter(s => s.t.includes(tag)); const ok = p.filter(s => !BANNED.has(s.i)); return ok.length ? ok : p; };
 function pickSecret(tag) {
   const recent = store.get('recent', []);
   const p = pool(tag);
@@ -402,6 +403,7 @@ function finish(won) {
   if (won && G.mode !== 'chrono') { setHeat(1); vibrate([60, 40, 60, 40, 120]); playWin(); }
   recordStats();
   if (G.mode === 'daily') saveDaily();
+  if (window.onSoloEnd) window.onSoloEnd(G); // statistiques du compte (account.js)
   renderGame();
   setTimeout(openEnd, won ? 900 : 300);
 }
