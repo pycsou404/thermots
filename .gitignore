@@ -1,0 +1,8 @@
+# Sources volumineuses : à re-télécharger (voir README), seules les données compactes de web/data sont versionnées
+/data/
+# Python
+__pycache__/
+*.pyc
+# Divers
+tools/auto_nouns.txt
+.claude/

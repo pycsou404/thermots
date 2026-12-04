@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thermots — trouve le mot secret</title>
+<meta name="description" content="Tu tapes un mot, le jeu te dit à quel point tu chauffes. Trouve le mot secret.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23141414'/><rect x='13' y='5' width='6' height='16' fill='%23efebe3'/><circle cx='16' cy='23' r='6' fill='%23e8452c'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="heat" aria-hidden="true"></div>
+
+<header class="topbar">
+  <button id="btn-home" class="logo" aria-label="Thermots, accueil">
+    <span class="logo-therm" aria-hidden="true"><i></i></span><span class="logo-txt">Thermots</span>
+  </button>
+  <nav class="topnav">
+    <button id="btn-help" class="nav-btn">Règles</button>
+    <button id="btn-stats" class="nav-btn">Stats</button>
+    <button id="btn-settings" class="nav-btn">Réglages</button>
+  </nav>
+</header>
+
+<main id="main">
+  <section id="view-loading" class="view loading">
+    <div class="spinner" aria-hidden="true"></div>
+    <p>Chargement du dictionnaire… <span id="load-pct"></span></p>
+    <p class="small muted">≈ 17 Mo la première fois, ensuite c'est instantané.</p>
+  </section>
+
+  <section id="view-home" class="view" hidden>
+    <p class="pitch">Tu tapes un mot. Le jeu te dit à quel point tu chauffes.<br>Trouve le mot secret avant tout le monde.</p>
+    <button id="home-daily" class="daily-card">
+      <span class="daily-kicker">Mot du jour</span>
+      <span class="daily-main"><span class="daily-no">N°</span><span id="daily-num" class="daily-num"></span></span>
+      <span id="daily-status" class="daily-status"></span>
+      <span class="daily-go" aria-hidden="true">Jouer →</span>
+    </button>
+    <button id="home-friends" class="friends-btn">
+      <span class="fb-title">Jouer avec des amis</span>
+      <span class="fb-sub">Salon privé · Course, Coopération, Duel</span>
+      <span class="fb-go" aria-hidden="true">→</span>
+    </button>
+    <h2 class="section-label">Modes solo</h2>
+    <div class="mode-grid" id="mode-grid"></div>
+  </section>
+
+  <!-- Multijoueur : accueil -->
+  <section id="view-mhome" class="view" hidden>
+    <h1 class="g-title">Jouer avec des amis</h1>
+    <p class="pitch">Pas de compte : un pseudo suffit. Crée un salon et partage le code ou le lien.</p>
+    <div class="card">
+      <label class="lbl" for="m-name">Ton pseudo</label>
+      <input id="m-name" class="field" maxlength="16" placeholder="Ex. : Julien" autocomplete="nickname">
+    </div>
+    <div class="m-split">
+      <div class="card">
+        <h2 class="card-title">Nouveau salon</h2>
+        <p class="muted small">Tu en seras l'hôte : tu choisis le mode et tu lances.</p>
+        <button id="m-create" class="btn btn-primary btn-block">Créer un salon</button>
+      </div>
+      <form id="m-join-form" class="card">
+        <h2 class="card-title">Rejoindre</h2>
+        <input id="m-code" class="field code-field" maxlength="4" placeholder="CODE" autocapitalize="characters" autocomplete="off" aria-label="Code du salon">
+        <button class="btn btn-block">Rejoindre</button>
+      </form>
+    </div>
+    <p id="m-home-msg" class="g-msg warn" role="status"></p>
+  </section>
+
+  <!-- Multijoueur : salon -->
+  <section id="view-lobby" class="view" hidden>
+    <div class="lobby-code">
+      <span class="section-label">Code du salon</span>
+      <span id="l-code" class="code-big"></span>
+      <button id="l-copy" class="btn btn-small">Copier le lien d'invitation</button>
+    </div>
+    <div class="m-split">
+      <div class="card">
+        <h2 class="card-title">Joueurs <span id="l-count" class="muted"></span></h2>
+        <ul id="l-players" class="plist"></ul>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Paramètres <span id="l-hostonly" class="muted small"></span></h2>
+        <div id="l-settings"></div>
+      </div>
+    </div>
+    <div class="lobby-actions">
+      <button id="l-leave" class="btn">Quitter</button>
+      <button id="l-start" class="btn btn-primary">Lancer la partie</button>
+    </div>
+    <p id="l-wait" class="muted center"></p>
+    <div id="l-chat-slot"></div>
+  </section>
+
+  <!-- Multijoueur : partie -->
+  <section id="view-mgame" class="view" hidden>
+    <div class="game-head">
+      <div>
+        <h1 id="mg-title" class="g-title"></h1>
+        <div id="mg-sub" class="g-sub"></div>
+      </div>
+      <div id="mg-counter" class="g-counter"></div>
+    </div>
+    <div id="mg-band" class="pband" aria-label="Températures des joueurs"></div>
+    <form id="mg-form" class="guess-form" autocomplete="off">
+      <input id="mg-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="Propose un mot…" aria-label="Ton mot" maxlength="40">
+      <button type="submit" class="btn btn-primary">Valider</button>
+    </form>
+    <div id="mg-msg" class="g-msg" role="status" aria-live="polite"></div>
+    <div id="mg-last" class="g-last"></div>
+    <div id="mg-tools" class="g-tools"></div>
+    <div id="mg-hints" class="g-hints"></div>
+    <table id="mg-hist" class="hist">
+      <thead><tr><th class="n">#</th><th class="w">Mot</th><th class="t">°C</th><th class="r">Proximité</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="mg-empty" class="g-empty"></p>
+    <div id="mg-chat-slot"></div>
+  </section>
+
+  <!-- Chat (déplacé entre le salon et la partie) -->
+  <div id="chat" class="chat card" hidden>
+    <div class="chat-head">
+      <h2 class="card-title">Chat</h2>
+      <button id="chat-toggle" class="btn btn-small" aria-pressed="false">Masquer</button>
+    </div>
+    <div id="chat-body">
+      <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <div class="reactions" id="chat-react">
+        <button data-r="🔥">🔥</button><button data-r="😂">😂</button><button data-r="👏">👏</button><button data-r="😱">😱</button><button data-r="🥶">🥶</button><button data-r="🤔">🤔</button>
+      </div>
+      <form id="chat-form" class="chat-form" autocomplete="off">
+        <input id="chat-input" class="field" maxlength="200" placeholder="Message…" aria-label="Message">
+        <button class="btn btn-small">Envoyer</button>
+      </form>
+    </div>
+  </div>
+
+  <section id="view-game" class="view" hidden>
+    <div class="game-head">
+      <div>
+        <h1 id="g-title" class="g-title"></h1>
+        <div id="g-sub" class="g-sub"></div>
+      </div>
+      <div id="g-counter" class="g-counter" aria-live="off"></div>
+    </div>
+    <div id="g-banner" class="g-banner" hidden></div>
+    <form id="g-form" class="guess-form" autocomplete="off">
+      <input id="g-input" type="text" inputmode="text" autocapitalize="off" autocorrect="off"
+             spellcheck="false" placeholder="Propose un mot…" aria-label="Ton mot" maxlength="40">
+      <button type="submit" class="btn btn-primary">Valider</button>
+    </form>
+    <div id="g-msg" class="g-msg" role="status" aria-live="polite"></div>
+    <div id="g-last" class="g-last"></div>
+    <div id="g-tools" class="g-tools"></div>
+    <div id="g-hints" class="g-hints"></div>
+    <table id="g-hist" class="hist">
+      <thead><tr><th class="n">#</th><th class="w">Mot</th><th class="t">°C</th><th class="r">Proximité</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="g-empty" class="g-empty">Commence par un mot au hasard : « eau », « voyage », « rouge »…</p>
+  </section>
+</main>
+
+<dialog id="dlg" class="dlg">
+  <form method="dialog" class="dlg-close-form"><button class="icon-btn dlg-x" aria-label="Fermer">✕</button></form>
+  <div id="dlg-body"></div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="config.js"></script>
+<script src="game.js"></script>
+<script src="multi.js"></script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# Seulement pour le serveur multijoueur (accélère les calculs ; il marche aussi sans)
+numpy

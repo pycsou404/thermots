@@ -1,0 +1,10 @@
+# Déploiement du serveur multijoueur sur Render (offre gratuite).
+# Sur render.com : New + > Blueprint > choisir ce dépôt.
+services:
+  - type: web
+    name: thermots
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server/server.py
+    healthCheckPath: /api/ping
